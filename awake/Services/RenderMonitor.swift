@@ -162,8 +162,10 @@ nonisolated enum RenderProcessSampler {
     }
 
     static func isBlenderCommandLineRender(_ arguments: [String]) -> Bool {
-        (arguments.contains("-b") || arguments.contains("--background"))
-            && arguments.contains(where: blenderRenderOptions.contains)
+        // Blender passes everything after `--` to Python scripts untouched.
+        let blenderArguments = arguments.prefix { $0 != "--" }
+        return (blenderArguments.contains("-b") || blenderArguments.contains("--background"))
+            && blenderArguments.contains(where: blenderRenderOptions.contains)
     }
 
     static func sample(now: Date = Date(), includeAME: Bool = false) -> Sample {

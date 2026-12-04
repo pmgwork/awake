@@ -143,12 +143,15 @@ public final class AwakeCoordinator: ObservableObject {
     /// Checks the requested mode before a CLI action changes the current selection.
     public func canStartCooling(_ mode: CoolingMode) -> Bool {
         !isRemovingHardwareAuthorization &&
-            !(isLowBatteryCutoffEnforced && mode.stopsAtLowBattery) &&
+            !(isCoolingCutOffByLowBattery && mode.stopsAtLowBattery) &&
             isFanHelperInstalled
     }
 
+    /// A manual Keep Awake start below the threshold overrides only the Keep
+    /// Awake cutoff. Automatic cooling stays off until charge recovers or
+    /// power is connected.
     private var isCoolingCutOffByLowBattery: Bool {
-        isLowBatteryCutoffEnforced
+        isLowBatteryCutoffActive
     }
 
     /// Legacy automatic mode commands now enable the independent switch.

@@ -60,6 +60,9 @@ final class DownloadMonitorTests: XCTestCase {
             try FileManager.default.setAttributes([.modificationDate: stale], ofItemAtPath: url.path)
         }
         try Data().write(to: nested.appendingPathComponent("fresh.crdownload"))
+        // A plain folder with a partial suffix is not a download.
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("assets.part"),
+                                                withIntermediateDirectories: false)
 
         // Top-level partial files always count; nested ones only while written.
         XCTAssertEqual(

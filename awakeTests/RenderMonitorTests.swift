@@ -27,6 +27,8 @@ final class RenderMonitorTests: XCTestCase {
         let blender = "/Applications/Blender.app/Contents/MacOS/Blender"
         XCTAssertNil(kind(blender, [blender]))
         XCTAssertNil(kind(blender, [blender, "-b", "scene.blend", "--python", "export.py"]))
+        // Arguments after `--` belong to the script, not to Blender.
+        XCTAssertNil(kind(blender, [blender, "-b", "scene.blend", "-P", "analyze.py", "--", "-f", "report.csv"]))
         XCTAssertEqual(kind(blender, [blender, "-b", "scene.blend", "-f", "1"]), .blender)
         XCTAssertEqual(kind(blender, [blender, "--background", "scene.blend", "--render-anim"]), .blender)
 

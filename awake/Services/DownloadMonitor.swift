@@ -84,7 +84,7 @@ public final class DownloadMonitor: ObservableObject {
     ) -> [String] {
         guard let enumerator = fileManager.enumerator(
             at: folderURL,
-            includingPropertiesForKeys: [.nameKey, .contentModificationDateKey],
+            includingPropertiesForKeys: [.nameKey, .contentModificationDateKey, .isDirectoryKey],
             options: [.skipsHiddenFiles],
             errorHandler: { _, _ in true }
         ) else { return [] }
@@ -94,6 +94,10 @@ public final class DownloadMonitor: ObservableObject {
             let lowercasedName = url.lastPathComponent.lowercased()
             guard partialSuffixes.contains(where: lowercasedName.hasSuffix) else { continue }
             let isBundle = lowercasedName.hasSuffix(".download")
+            let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            // Only Safari writes downloads as folders; other folders with these
+            // suffixes (such as `assets.part`) are not downloads.
+            if isDirectory && !isBundle { continue }
             if isBundle {
                 enumerator.skipDescendants()
             }
