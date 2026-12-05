@@ -1,6 +1,42 @@
 <?xml version='1.0' encoding='utf-8'?>
 <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Awake Beta Updates</title><link>https://github.com/pmgwork/awake</link><description>Awake beta update feed</description><item>
             <title>0.6.3</title>
+            <pubDate>Sun, 06 Dec 2026 05:38:16 +0900</pubDate>
+            <link>https://github.com/PMGWork/awake</link>
+            <sparkle:version>0.6.3b3</sparkle:version>
+            <sparkle:shortVersionString>0.6.3-beta.3</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="markdown">This is a beta release. To receive it in-app, enable **Settings → General → Receive Beta Updates**.
+
+## Helper Update Required
+
+This release updates the hardware helper. After updating Awake, open **Settings → Permissions** and update the helper. macOS asks for administrator authorization. Until then, the features listed under **Features That Use the Helper** are unavailable.
+
+## What's Changed Since Beta 2
+
+### Lid Closed
+
+- Awake now warns when it can't keep the Mac awake with the lid closed. Previously, if macOS's `disablesleep` setting couldn't be turned on, Awake showed no warning, and unplugging the power adapter or an external display could put the Mac to sleep.
+- If a previous helper left sleep disabled and Awake couldn't turn it back on, the next session now takes over. It turns sleep back on when you open the lid, and Awake keeps warning if it still can't.
+- Fixed a failed restoration of normal sleep being missed when Keep Awake was stopped and started again in quick succession.
+- Fixed a temporary error while reading the display list being treated as an unplugged external display. With the lid closed, this could stop keeping the screen on, start automatic cooling, or turn on Low Power Mode.
+
+### Low Power Mode
+
+- Fixed reconnecting a display overwriting a power mode you chose after Awake couldn't restore Low Power Mode. Awake now restores only the power source it couldn't restore earlier and keeps your other choices.
+
+This release also builds on [Beta 1](https://github.com/PMGWork/awake/releases/tag/v0.6.3-beta.1) and [Beta 2](https://github.com/PMGWork/awake/releases/tag/v0.6.3-beta.2).
+
+## Installation
+
+Awake requires macOS 26.0 or later and supports Apple silicon and Intel Macs. Download `Awake-0.6.3-beta.3.zip` or `Awake-0.6.3-beta.3.dmg` and move `Awake.app` to `/Applications`. If you already receive beta updates, use **Settings → General → Check Now**.
+
+[Full Changelog](https://github.com/PMGWork/awake/compare/v0.6.3-beta.2...v0.6.3-beta.3)
+</description>
+            <enclosure url="https://github.com/PMGWork/awake/releases/download/v0.6.3-beta.3/Awake-0.6.3-beta.3.zip" length="4942090" type="application/octet-stream" sparkle:edSignature="4v/SQ4CpUCy5fnXPJ5uLZvWS+uEmM9n7a9qSxC6VT/TCHQ9rXkSDBLEKUhFdXuYFlTCaC/4tQ2AekKGks3wdCA==" />
+        </item>
+    <item>
+            <title>0.6.3</title>
             <pubDate>Sat, 05 Dec 2026 17:06:44 +0900</pubDate>
             <link>https://github.com/PMGWork/awake</link>
             <sparkle:version>0.6.3b2</sparkle:version>
