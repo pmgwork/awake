@@ -313,6 +313,17 @@ static bool recoverSleepDisabled(void) {
 // closed, SleepDisabled is therefore turned on as well: powerd does
 // not change it, and the kernel refuses every sleep request while it
 // is on. It is turned off again when the lid opens or the helper stops.
+typedef enum { LidStatusUnknown, LidStatusOpen, LidStatusProtected, LidStatusUnprotected } LidStatus;
+
+// After "ready", reports on stdout whether the closed lid is protected, so
+// Awake can warn before a display or the power adapter is disconnected.
+static void reportLidStatus(LidStatus *reported, LidStatus status) {
+    if (*reported == status) return;
+    *reported = status;
+    puts(status == LidStatusOpen ? "open" : status == LidStatusProtected ? "protected" : "unprotected");
+    fflush(stdout);
+}
+
 static int holdClamshellOverride(void) {
     pid_t awakePID = getppid();
     if (awakePID <= 1) return 3;
@@ -321,7 +332,14 @@ static int holdClamshellOverride(void) {
     signal(SIGINT, handleStopSignal);
     // pmset changes settings only for a real root user.
     if (setuid(0) != 0) return 2;
-    (void)recoverSleepDisabled();
+    bool holdsSleepDisabled = false;
+    if (!recoverSleepDisabled()) {
+        // A previous helper left SleepDisabled on and it could not be turned
+        // off. Take it over, so this session keeps retrying when the lid
+        // opens and reports a failure if it is still on when it stops.
+        if (!writeSleepMarker()) return 9;
+        holdsSleepDisabled = true;
+    }
 
     io_service_t rootDomain = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"));
     if (!rootDomain) return 1;
@@ -342,7 +360,8 @@ static int holdClamshellOverride(void) {
     puts("ready");
     fflush(stdout);
 
-    bool holdsSleepDisabled = false;
+    bool overrideApplied = true;
+    LidStatus reported = LidStatusUnknown;
     // Stop on stdin closure, a signal, or parent death. Poll also keeps
     // restoration bounded when an inherited pipe remains open.
     struct pollfd input = { .fd = STDIN_FILENO, .events = POLLIN };
@@ -359,12 +378,21 @@ static int holdClamshellOverride(void) {
             holdsSleepDisabled = false;
             removeSleepMarker();
         }
+        if (!lidClosed) {
+            reportLidStatus(&reported, LidStatusOpen);
+        } else {
+            bool sleepDisabled = holdsSleepDisabled ||
+                copyRootDomainFlag(rootDomain, CFSTR("SleepDisabled"));
+            reportLidStatus(&reported, sleepDisabled && overrideApplied
+                ? LidStatusProtected : LidStatusUnprotected);
+        }
 
         int ready = poll(&input, 1, 500);
         if (ready > 0 || (ready < 0 && errno != EINTR)) break;
         // powerd rewrites this single flag on power source changes,
         // assertion changes, and wake, so apply it again each time.
-        (void)IOConnectCallScalarMethod(connection, kPMSetClamshellSleepState, &disabled, 1, NULL, NULL);
+        overrideApplied = IOConnectCallScalarMethod(connection, kPMSetClamshellSleepState,
+                                                    &disabled, 1, NULL, NULL) == kIOReturnSuccess;
     }
     bool restored = true;
     if (holdsSleepDisabled) {
@@ -412,7 +440,7 @@ static int holdLowPowerMode(const char *key, const char *battery, const char *ac
 
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "version") == 0) {
-        puts("awake-smc-15");
+        puts("awake-smc-16");
         return 0;
     }
     if (argc > 1 && strcmp(argv[1], "hold-clamshell") == 0) {

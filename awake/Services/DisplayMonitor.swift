@@ -40,10 +40,10 @@ public final class DisplayMonitor: ObservableObject {
         var displayCount: UInt32 = 0
 
         let result = CGGetOnlineDisplayList(16, &onlineDisplays, &displayCount)
-        guard result == .success else {
-            setHasExternalDisplay(false)
-            return
-        }
+        // A failed query says nothing about the displays. Keep the last
+        // result, so a transient error is not taken as an unplugged display
+        // while the lid is closed. The 2 s poll tries again.
+        guard result == .success else { return }
 
         var foundExternal = false
 

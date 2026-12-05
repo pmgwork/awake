@@ -248,6 +248,83 @@ final class ClosedDisplayModeManagerTests: XCTestCase {
         XCTAssertNil(manager.lastError)
     }
 
+    func testLidProtectionReportsUpdateWarning() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let script = directory.appendingPathComponent("helper")
+        let protect = directory.appendingPathComponent("protect")
+        try """
+        #!/bin/sh
+        echo ready
+        echo unprotected
+        while [ ! -e '\(protect.path)' ]; do /bin/sleep 0.02; done
+        echo protected
+        read line
+        """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        let manager = ClosedDisplayModeManager(helperURL: script, helperCheck: { true })
+        manager.update(sessionActive: true, enabled: true)
+        await manager.refreshHelperState()
+        let failure = L10n.string("Couldn't keep the Mac awake with the lid closed.")
+        for _ in 0..<100 {
+            if manager.lastError == failure { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(manager.lastError, failure)
+
+        FileManager.default.createFile(atPath: protect.path, contents: nil)
+        for _ in 0..<100 {
+            if manager.lastError == nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(manager.lastError)
+        manager.update(sessionActive: false, enabled: true)
+    }
+
+    func testRestartBeforeTerminationCallbackStillRecoversFailedRestoration() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let script = directory.appendingPathComponent("helper")
+        let log = directory.appendingPathComponent("events")
+        let marker = directory.appendingPathComponent("sleepdisabled")
+        // The first lease fails to restore and leaves the marker behind.
+        try """
+        #!/bin/sh
+        echo "$1" >> '\(log.path)'
+        if [ "$1" = "recover-sleep" ]; then rm -f '\(marker.path)'; exit 0; fi
+        if [ ! -e '\(marker.path)' ]; then touch '\(marker.path)'; first=1; fi
+        echo ready
+        read line
+        test "$first" = 1 && exit 9
+        exit 0
+        """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        func events() -> [String] {
+            ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+        }
+        let manager = ClosedDisplayModeManager(helperURL: script, helperCheck: { true }, sleepMarkerPath: marker.path)
+        manager.update(sessionActive: true, enabled: true)
+        await manager.refreshHelperState()
+        for _ in 0..<100 {
+            if FileManager.default.fileExists(atPath: marker.path) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        manager.update(sessionActive: false, enabled: true)
+        // Block the main actor so the helper exits before its termination
+        // callback runs, then start the next session right away.
+        Thread.sleep(forTimeInterval: 0.2)
+        manager.update(sessionActive: true, enabled: true)
+        for _ in 0..<200 {
+            if events().count >= 3 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(events(), ["hold-clamshell", "recover-sleep", "hold-clamshell"])
+        manager.update(sessionActive: false, enabled: true)
+    }
+
     func testStoppingDuringAuthorizationCheckDoesNotStartLease() async {
         var continuation: CheckedContinuation<Bool, Never>?
         let manager = ClosedDisplayModeManager(

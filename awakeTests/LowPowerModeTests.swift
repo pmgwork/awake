@@ -178,24 +178,26 @@ final class LowPowerModeManagerTests: XCTestCase {
     }
 
     func testFailedRestorationKeepsOriginalSettingForNextSession() async throws {
-        let original = LowPowerModeState(key: "lowpowermode", battery: 0, ac: 0)
+        let original = LowPowerModeState(key: "powermode", battery: 0, ac: 0)
         defaults.set(try JSONEncoder().encode(original), forKey: "pmgwork.awake.lowPowerModeSavedState")
         FileManager.default.createFile(atPath: failSet.path, contents: nil)
+        // Only the battery still has the Low Power Mode Awake turned on; the
+        // user has since switched AC to High Power Mode.
         let manager = LowPowerModeManager(
             helperURL: try makeHelper(),
             helperCheck: { true },
-            readState: { LowPowerModeState(key: "lowpowermode", battery: 1, ac: 0) },
+            readState: { LowPowerModeState(key: "powermode", battery: 1, ac: 2) },
             defaults: defaults
         )
         manager.update(requested: true)
         try await waitUntil { recordedInvocations().count == 2 }
-        // The new session holds and later restores the original, not the
-        // Low Power Mode left on the battery.
-        XCTAssertEqual(recordedInvocations(), ["set-lowpower lowpowermode 0 -", "hold-lowpower lowpowermode 0 0"])
+        // The new session restores the original battery setting, not the
+        // Low Power Mode left behind, and keeps the user's AC choice.
+        XCTAssertEqual(recordedInvocations(), ["set-lowpower powermode 0 -", "hold-lowpower powermode 0 2"])
         XCTAssertEqual(
             defaults.data(forKey: "pmgwork.awake.lowPowerModeSavedState")
                 .flatMap { try? JSONDecoder().decode(LowPowerModeState.self, from: $0) },
-            original
+            LowPowerModeState(key: "powermode", battery: 0, ac: 2)
         )
         manager.update(requested: false)
         try await waitUntil { FileManager.default.fileExists(atPath: stopped.path) }

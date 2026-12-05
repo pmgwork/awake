@@ -90,16 +90,20 @@ public final class LowPowerModeManager: NSObject, ObservableObject {
         }
         guard requested, process == nil else { return }
         lastError = nil
-        // A setting that could not be restored is still the user's original
-        // one: hold it again instead of saving the Low Power Mode left behind,
-        // so this session restores it when it ends.
-        if let unrestored = savedState(), unrestored.key == state.key {
-            launch(arguments: ["hold-lowpower"] + unrestored.helperArguments, keepsSavedStateOnFailure: true)
-            return
-        }
-        guard !state.isLowPowerEverywhere else { return }
-        saveState(state)
-        launch(arguments: ["hold-lowpower"] + state.helperArguments)
+        // A source that could not be restored still has the user's original
+        // setting: hold it again instead of saving the Low Power Mode left
+        // behind, so this session restores it when it ends. A source the user
+        // has changed since keeps its current setting.
+        let unrestored = savedState()?.restoration(from: state)
+        let original = LowPowerModeState(
+            key: state.key,
+            battery: unrestored?.battery ?? state.battery,
+            ac: unrestored?.ac ?? state.ac
+        )
+        guard !original.isLowPowerEverywhere else { return }
+        saveState(original)
+        launch(arguments: ["hold-lowpower"] + original.helperArguments,
+               keepsSavedStateOnFailure: unrestored != nil)
     }
 
     private func launch(arguments: [String], keepsSavedStateOnFailure: Bool = false) {

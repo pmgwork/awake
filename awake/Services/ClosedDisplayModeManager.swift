@@ -35,6 +35,7 @@ public final class ClosedDisplayModeManager: NSObject, ObservableObject {
     private var requested = false
     private var isStopping = false
     private var restorationFailed = false
+    private var receivedReady = false
     private var recoveryTask: Task<Bool, Never>?
     /// Bounds automatic helper checks from the heartbeat while the helper is
     /// missing, outdated, or keeps exiting. Each check launches the helper.
@@ -61,13 +62,10 @@ public final class ClosedDisplayModeManager: NSObject, ObservableObject {
             stop()
             return
         }
-        if let process {
-            // Wait for a previous helper to release the override before
-            // starting another one, including after a rapid stop/start.
-            if process.isRunning { return }
-            self.process = nil
-            input = nil
-        }
+        // Wait for a previous helper to release the override before starting
+        // another one, including after a rapid stop/start. Its termination
+        // callback records the restoration result and starts the next lease.
+        guard process == nil else { return }
         guard !isCheckingHelper else { return }
         let now = Date()
         if let lastAutomaticCheck, now.timeIntervalSince(lastAutomaticCheck) < automaticCheckInterval {
@@ -103,6 +101,7 @@ public final class ClosedDisplayModeManager: NSObject, ObservableObject {
 
     private func start() {
         isStopping = false
+        receivedReady = false
         let process = Process()
         let input = Pipe()
         let output = Pipe()
@@ -111,11 +110,19 @@ public final class ClosedDisplayModeManager: NSObject, ObservableObject {
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
+        let lines = HelperOutputLines()
         output.fileHandleForReading.readabilityHandler = { [weak self, weak process] handle in
             let data = handle.availableData
-            handle.readabilityHandler = nil
-            guard let self, let process else { return }
-            Task { @MainActor in self.handleReady(data, from: process) }
+            if data.isEmpty { handle.readabilityHandler = nil }
+            let received = lines.append(data)
+            guard !received.isEmpty || data.isEmpty else { return }
+            // The main queue keeps the lines in order.
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, let process else { return }
+                    self.handleOutput(received, endOfOutput: data.isEmpty, from: process)
+                }
+            }
         }
         process.terminationHandler = { [weak self] process in
             output.fileHandleForReading.readabilityHandler = nil
@@ -123,18 +130,19 @@ public final class ClosedDisplayModeManager: NSObject, ObservableObject {
                 guard let self, self.process === process else { return }
                 self.process = nil
                 self.input = nil
+                let failed = process.terminationStatus != 0
                 if self.isStopping {
-                    self.restorationFailed = process.terminationStatus != 0
-                }
-                if self.requested && self.isStopping && process.terminationStatus == 0 {
-                    await self.refreshHelperState()
+                    self.restorationFailed = failed
+                    if failed {
+                        self.lastError = L10n.string("Couldn't restore normal sleep when the lid closes.")
+                        // Try the marker-based recovery once; the warning stays
+                        // until restoration succeeds or the next lease starts.
+                        await self.recoverSleepSettingIfNeeded()
+                    }
+                    // A session requested again while this lease was stopping.
+                    if self.requested { await self.refreshHelperState() }
                 } else if self.requested {
                     self.lastError = L10n.string("Couldn't keep the Mac awake with the lid closed.")
-                } else if process.terminationStatus != 0 {
-                    self.lastError = L10n.string("Couldn't restore normal sleep when the lid closes.")
-                    // Try the marker-based recovery once; the warning stays
-                    // until restoration succeeds.
-                    await self.recoverSleepSettingIfNeeded()
                 }
             }
         }
@@ -209,13 +217,24 @@ public final class ClosedDisplayModeManager: NSObject, ObservableObject {
         return await recoverSleepSettingIfNeeded()
     }
 
-    private func handleReady(_ data: Data, from process: Process) {
+    /// The helper writes "ready" once the override is armed, then "protected",
+    /// "unprotected", or "open" whenever the closed-lid protection changes.
+    private func handleOutput(_ lines: [String], endOfOutput: Bool, from process: Process) {
         guard self.process === process, requested, !isStopping else { return }
-        if data == Data("ready\n".utf8), process.isRunning {
-            lastError = nil
-        } else {
-            lastError = L10n.string("Couldn't keep the Mac awake with the lid closed.")
+        let failure = L10n.string("Couldn't keep the Mac awake with the lid closed.")
+        for line in lines {
+            switch (receivedReady, line) {
+            case (false, "ready"):
+                receivedReady = true
+                lastError = nil
+            case (true, "protected"), (true, "open"):
+                lastError = nil
+            default:
+                // "unprotected", or anything else from a helper that failed.
+                lastError = failure
+            }
         }
+        if endOfOutput && !receivedReady { lastError = failure }
     }
 
     @objc private func stop() {
@@ -232,5 +251,24 @@ public final class ClosedDisplayModeManager: NSObject, ObservableObject {
         input = nil
         // Keep the process until the termination callback records restoration
         // success/failure, even if it has already exited.
+    }
+}
+
+/// Splits helper output into lines across reads. The pipe's readability
+/// handler runs on one queue at a time, and the lock covers the rest.
+private final class HelperOutputLines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending = Data()
+
+    func append(_ data: Data) -> [String] {
+        lock.withLock {
+            pending.append(data)
+            var lines: [String] = []
+            while let newline = pending.firstIndex(of: UInt8(ascii: "\n")) {
+                lines.append(String(decoding: pending[pending.startIndex..<newline], as: UTF8.self))
+                pending.removeSubrange(pending.startIndex...newline)
+            }
+            return lines
+        }
     }
 }

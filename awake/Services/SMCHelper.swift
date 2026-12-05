@@ -12,7 +12,7 @@ public nonisolated final class SMCHelper: @unchecked Sendable {
     public static let shared = SMCHelper()
 
     private let helperToolPath = "/Library/PrivilegedHelperTools/pmgwork.awake.smc"
-    static let helperProtocolVersion = "awake-smc-15"
+    static let helperProtocolVersion = "awake-smc-16"
     static let bundledHelperURL = Bundle.main.bundleURL
         .appendingPathComponent("Contents/Helpers/pmgwork.awake.smc", isDirectory: false)
 
