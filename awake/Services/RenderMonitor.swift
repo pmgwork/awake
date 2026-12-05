@@ -46,8 +46,9 @@ public final class RenderMonitor: ObservableObject {
 
     public func updateEnabledApps(_ apps: Set<RenderApp>) {
         // A saved preference alone must not start monitoring before the
-        // user has linked Blender. Existing linked installations keep it.
-        let apps = BlenderRenderIntegration.status() == .linked ? apps : apps.subtracting([.blender])
+        // user has linked Blender. Versions that are still linked keep it
+        // while a newly added version needs repair.
+        let apps = BlenderRenderIntegration.status().allowsMonitoring ? apps : apps.subtracting([.blender])
         guard enabledApps != apps else { return }
         enabledApps = apps
         generation += 1

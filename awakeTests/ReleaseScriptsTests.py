@@ -12,6 +12,15 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def appcast(version):
+    """A signed appcast as scripts/package.sh produces it."""
+    build = version.replace("-beta.", "b")
+    return (f'<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">'
+            f'<channel><item><sparkle:version>{build}</sparkle:version>'
+            f'<enclosure url="https://github.com/PMGWork/awake/releases/download/v{version}/Awake-{version}.zip" '
+            f'length="1" sparkle:edSignature="signature"/></item></channel></rss>')
+
+
 class ReleaseScriptsTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -23,12 +32,15 @@ class ReleaseScriptsTests(unittest.TestCase):
         self.log = self.root / "commands.jsonl"
         self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}",
                         COMMAND_LOG=str(self.log), TEST_VERSION="0.6.0-beta.1",
-                        TEST_RELEASE_EXISTS="1", TEST_EXPECTED_BRANCH="develop", TEST_BRANCH_MISMATCH="0", DEVELOPER_DIR="/test/Xcode")
+                        TEST_RELEASE_EXISTS="1", TEST_EXPECTED_BRANCH="develop", TEST_BRANCH_MISMATCH="0", DEVELOPER_DIR="/test/Xcode",
+                        TEST_APPCAST=appcast("0.6.0-beta.1"))
         self.stub("gh", '''#!/usr/bin/env python3
 import json, os, sys
 a = sys.argv[1:]
 with open(os.environ['COMMAND_LOG'], 'a') as f: f.write(json.dumps(a) + '\\n')
 if a[:2] == ['repo', 'view']: print('PMGWork/awake')
+elif a[:2] == ['release', 'download']:
+    with open(os.path.join(a[a.index('--dir') + 1], 'appcast.xml'), 'w') as f: f.write(os.environ['TEST_APPCAST'])
 elif a[0] == 'api':
     query = a[-1]
     if 'select(' in query:
@@ -96,7 +108,7 @@ esac
                        "--repo", "PMGWork/awake"], self.calls())
 
     def test_publish_stable_marks_latest(self):
-        self.env["TEST_VERSION"] = "0.6.0"
+        self.env.update(TEST_VERSION="0.6.0", TEST_APPCAST=appcast("0.6.0"))
         result = self.run_script("release.sh", "--publish", "0.6.0")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(["release", "edit", "v0.6.0", "--draft=false",
@@ -124,7 +136,7 @@ esac
         self.prepare_artifacts()
         dist = self.root / "dist"
         (dist / "Awake-0.5.1.zip").touch()
-        (dist / "appcast.xml").write_text('<sparkle:version>0.5.1</sparkle:version>')
+        (dist / "appcast.xml").write_text(appcast("0.5.1"))
         self.env.update(TEST_EXPECTED_BRANCH="main", TEST_RELEASE_EXISTS="0")
         result = self.run_script("release.sh", "--skip-build", "0.5.1")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -136,7 +148,7 @@ esac
         dist = self.root / "dist"
         dist.mkdir()
         (dist / "Awake-0.6.0-beta.1.zip").touch()
-        (dist / "appcast.xml").write_text('<sparkle:version>0.6.0b1</sparkle:version>')
+        (dist / "appcast.xml").write_text(appcast("0.6.0-beta.1"))
 
     def test_new_beta_draft_is_prerelease(self):
         self.prepare_artifacts()
@@ -168,6 +180,28 @@ else: sys.exit(42)
         build = next(c for c in self.calls() if "build" in c)
         self.assertIn("MARKETING_VERSION=0.6.0", build)
         self.assertIn("CURRENT_PROJECT_VERSION=0.6.0b1", build)
+
+    def test_appcast_for_another_version_is_refused_before_release_changes(self):
+        stale = appcast("0.6.0-beta.2")
+        self.env["TEST_APPCAST"] = stale
+        result = self.run_script("release.sh", "--publish", "0.6.0-beta.1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("has no signed 0.6.0-beta.1 update", result.stderr)
+        self.assertFalse(any(c[:2] == ["release", "edit"] for c in self.calls()))
+
+        self.prepare_artifacts()
+        (self.root / "dist/appcast.xml").write_text(stale)
+        result = self.run_script("release.sh", "--skip-build", "0.6.0-beta.1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(c[:2] in [["release", "create"], ["release", "upload"]]
+                             for c in self.calls()))
+
+    def test_dry_run_without_artifacts_prints_the_whole_plan(self):
+        self.env["TEST_RELEASE_EXISTS"] = "0"
+        result = self.run_script("release.sh", "--dry-run", "0.6.0-beta.1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("[dry-run] scripts/package.sh 0.6.0-beta.1", result.stdout)
+        self.assertIn("[dry-run] gh release create", result.stdout)
 
     def test_dry_run_does_not_publish(self):
         result = self.run_script("release.sh", "--publish", "--dry-run", "0.6.0-beta.1")

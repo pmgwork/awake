@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
@@ -102,9 +103,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository", required=True)
     parser.add_argument("--output", type=Path, default=Path("dist/update-feeds"))
+    parser.add_argument("--check-appcast", type=Path,
+                        help="only check that this appcast has a signed update for --tag")
+    parser.add_argument("--tag", help="release tag for --check-appcast, such as v0.6.0-beta.1")
     args = parser.parse_args()
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repository):
         parser.error("repository must be owner/name")
+    if args.check_appcast:
+        if not args.tag:
+            parser.error("--check-appcast requires --tag")
+        # The same check that feed generation applies after publishing.
+        release = {"tag_name": args.tag, "prerelease": "-beta." in args.tag}
+        try:
+            release_items(release, args.check_appcast.read_bytes(), args.repository)
+        except (OSError, ValueError, ET.ParseError) as error:
+            print(f"error: {error}", file=sys.stderr)
+            sys.exit(1)
+        return
     pages = json.loads(subprocess.check_output([
         "gh", "api", f"repos/{args.repository}/releases?per_page=100", "--paginate", "--slurp"
     ], text=True))

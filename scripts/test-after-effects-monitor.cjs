@@ -11,7 +11,7 @@ function host() {
   function File(path) { this.path = path; }
   Object.defineProperty(File.prototype, 'exists', {get() { return files.has(this.path); }});
   File.prototype.open = function() { return writesAllowed; };
-  File.prototype.write = function(text) { files.set(this.path, text); };
+  File.prototype.write = function(text) { files.set(this.path, text); return true; };
   File.prototype.close = function() {};
   File.prototype.remove = function() { files.delete(this.path); };
   const items = [{status: 'QUEUED', onStatusChanged: 'other.finished'}];
@@ -64,7 +64,14 @@ function host() {
   assert.equal(h.calls(), 1); // notification failure never breaks another script
 }
 {
+  // A finished render whose report cannot be written must not stay active.
+  const h = host(); h.run(); h.queue.rendering = true;
+  h.change('RENDERING'); assert.equal(h.report(), true);
+  h.forbidWrites(); h.change('DONE');
+  assert.equal(h.files.has('/signal'), false);
+}
+{
   const h = host(); h.forbidWrites(); assert.throws(() => h.run(), /allow scripts/);
   assert.equal(h.items[0].onStatusChanged, 'other.finished');
 }
-console.log('After Effects observer: 4 scenarios passed');
+console.log('After Effects observer: 5 scenarios passed');

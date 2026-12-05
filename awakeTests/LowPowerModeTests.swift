@@ -84,6 +84,7 @@ final class LowPowerModeManagerTests: XCTestCase {
 
     private var invocations: URL { directory.appendingPathComponent("invocations") }
     private var stopped: URL { directory.appendingPathComponent("stopped") }
+    private var failSet: URL { directory.appendingPathComponent("fail-set") }
 
     /// A helper that records each invocation and holds until stdin closes.
     private func makeHelper() throws -> URL {
@@ -91,6 +92,7 @@ final class LowPowerModeManagerTests: XCTestCase {
         try """
         #!/bin/sh
         echo "$*" >> '\(invocations.path)'
+        test "$1" = "set-lowpower" && test -e '\(failSet.path)' && exit 9
         test "$1" = "hold-lowpower" || exit 0
         echo ready
         read line
@@ -173,6 +175,30 @@ final class LowPowerModeManagerTests: XCTestCase {
         await manager.restoreSavedStateIfNeeded()
         XCTAssertEqual(recordedInvocations(), ["set-lowpower lowpowermode 0 -"])
         XCTAssertNil(defaults.data(forKey: "pmgwork.awake.lowPowerModeSavedState"))
+    }
+
+    func testFailedRestorationKeepsOriginalSettingForNextSession() async throws {
+        let original = LowPowerModeState(key: "lowpowermode", battery: 0, ac: 0)
+        defaults.set(try JSONEncoder().encode(original), forKey: "pmgwork.awake.lowPowerModeSavedState")
+        FileManager.default.createFile(atPath: failSet.path, contents: nil)
+        let manager = LowPowerModeManager(
+            helperURL: try makeHelper(),
+            helperCheck: { true },
+            readState: { LowPowerModeState(key: "lowpowermode", battery: 1, ac: 0) },
+            defaults: defaults
+        )
+        manager.update(requested: true)
+        try await waitUntil { recordedInvocations().count == 2 }
+        // The new session holds and later restores the original, not the
+        // Low Power Mode left on the battery.
+        XCTAssertEqual(recordedInvocations(), ["set-lowpower lowpowermode 0 -", "hold-lowpower lowpowermode 0 0"])
+        XCTAssertEqual(
+            defaults.data(forKey: "pmgwork.awake.lowPowerModeSavedState")
+                .flatMap { try? JSONDecoder().decode(LowPowerModeState.self, from: $0) },
+            original
+        )
+        manager.update(requested: false)
+        try await waitUntil { FileManager.default.fileExists(atPath: stopped.path) }
     }
 
     func testSavedSettingIsDroppedWhenAlreadyRestored() async throws {

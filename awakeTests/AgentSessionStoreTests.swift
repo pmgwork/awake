@@ -209,6 +209,20 @@ final class AgentSessionStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: store.fileURL(provider: .claude, sessionID: "orphan-waiting").path))
     }
 
+    func testVerifiedLiveProcessOutlivesOrphanTTL() throws {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        XCTAssertEqual(proc_pidinfo(getpid(), PROC_PIDTBSDINFO, 0, &info, size), size)
+        let startTime = TimeInterval(info.pbi_start_tvsec) + TimeInterval(info.pbi_start_tvusec) / 1_000_000
+        let now = Date()
+        try store.save(AgentHookEvent(
+            provider: .codex, sessionID: "long-run", state: .active, reason: "UserPromptSubmit",
+            occurredAt: now.addingTimeInterval(-(AgentSessionStore.orphanSessionTTL + 60)),
+            sourcePID: getpid(), sourceProcessStartTime: startTime
+        ))
+        XCTAssertEqual(store.loadValidEvents(now: now).map(\.sessionID), ["long-run"])
+    }
+
     func testRemoveByProviderAndSessionID() throws {
         let event = AgentHookEvent(provider: .claude, sessionID: "to-remove", state: .active, reason: "start")
         try store.save(event)

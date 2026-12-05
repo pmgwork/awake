@@ -54,13 +54,16 @@ struct KeepAwakeActivity {
     let render: Bool
     let active: Bool
 
+    /// `manualBatteryOverride` lets only a session the user started on
+    /// purpose run below the cutoff; automatic reasons stay blocked.
     init(manual: Bool, agentEnabled: Bool, agentRunning: Bool, graceActive: Bool,
          downloadEnabled: Bool, downloading: Bool,
          renderEnabled: Bool = false, rendering: Bool = false,
-         batteryBlocked: Bool) {
+         batteryBlocked: Bool, manualBatteryOverride: Bool = false) {
         agent = !batteryBlocked && agentEnabled && (agentRunning || graceActive)
         download = !batteryBlocked && downloadEnabled && downloading
         render = !batteryBlocked && renderEnabled && rendering
-        active = !batteryBlocked && (manual || agent || download || render)
+        let manualActive = manual && (!batteryBlocked || manualBatteryOverride)
+        active = manualActive || agent || download || render
     }
 }

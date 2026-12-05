@@ -331,7 +331,12 @@ public final class AwakeCoordinator: ObservableObject {
             applyClosedDisplayModePolicy()
             applyLowPowerModePolicy()
         }
-        guard !isRemovingHardwareAuthorization else { return }
+        guard !isRemovingHardwareAuthorization else {
+            // stopKeepAwake() during removal must still release the assertions,
+            // including while the administrator prompt is open.
+            if !isActive { sleepManager.disableSleepPrevention() }
+            return
+        }
         // Plugging in does not end the override: unplugging again at the same
         // charge would otherwise stop a session the user started on purpose.
         if !isBatteryAtCutoffLevel {
@@ -350,7 +355,8 @@ public final class AwakeCoordinator: ObservableObject {
             }
         }
 
-        if settings.agentMonitoringEnabled && !isLowBatteryCutoffEnforced {
+        // A manual start below the cutoff does not unblock automatic reasons.
+        if settings.agentMonitoringEnabled && !isLowBatteryCutoffActive {
             let end = agentCompletionGrace.update(
                 running: eventMonitor.hasActiveSession,
                 duration: settings.completionGraceDuration,
@@ -381,7 +387,8 @@ public final class AwakeCoordinator: ObservableObject {
             downloading: downloadMonitor.isDownloading,
             renderEnabled: settings.renderKeepAwakeEnabled,
             rendering: renderMonitor.isRendering,
-            batteryBlocked: isLowBatteryCutoffEnforced
+            batteryBlocked: isLowBatteryCutoffActive,
+            manualBatteryOverride: lowBatteryManualOverride
         )
         if isAgentKeepAwakeActive != policy.agent { isAgentKeepAwakeActive = policy.agent }
         if isDownloadKeepAwakeActive != policy.download { isDownloadKeepAwakeActive = policy.download }

@@ -72,10 +72,10 @@ public final class DownloadMonitor: ObservableObject {
         }
     }
 
-    /// Partial files inside subfolders count only while they are being
-    /// written. Extracted archives and projects can contain stale files with
+    /// Partial files count only while they are being written. Interrupted
+    /// downloads, extracted archives, and projects can leave stale files with
     /// these suffixes that would otherwise keep the Mac awake indefinitely.
-    nonisolated public static let nestedPartialFileMaxAge: TimeInterval = 10 * 60
+    nonisolated public static let partialFileMaxAge: TimeInterval = 10 * 60
 
     nonisolated public static func partialDownloadNames(
         in folderURL: URL,
@@ -101,7 +101,7 @@ public final class DownloadMonitor: ObservableObject {
             if isBundle {
                 enumerator.skipDescendants()
             }
-            if enumerator.level > 1 && !isRecentlyModified(url, isBundle: isBundle, fileManager: fileManager, now: now) {
+            if !isRecentlyModified(url, isBundle: isBundle, fileManager: fileManager, now: now) {
                 continue
             }
             names.append(url.lastPathComponent)
@@ -128,7 +128,7 @@ public final class DownloadMonitor: ObservableObject {
             dates += contents.compactMap(modificationDate)
         }
         guard let newest = dates.max() else { return false }
-        return now.timeIntervalSince(newest) < nestedPartialFileMaxAge
+        return now.timeIntervalSince(newest) < partialFileMaxAge
     }
 
     public func startMonitoring() {

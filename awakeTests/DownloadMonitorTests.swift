@@ -49,12 +49,12 @@ final class DownloadMonitorTests: XCTestCase {
         XCTAssertTrue(monitor.activeFileNames.isEmpty)
     }
 
-    func testStaleNestedPartialFilesAreIgnored() throws {
+    func testStalePartialFilesAreIgnored() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let nested = folder.appendingPathComponent("extracted-archive")
         try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let stale = Date().addingTimeInterval(-(DownloadMonitor.nestedPartialFileMaxAge + 60))
+        let stale = Date().addingTimeInterval(-(DownloadMonitor.partialFileMaxAge + 60))
         for url in [nested.appendingPathComponent("old.part"), folder.appendingPathComponent("top.part")] {
             try Data().write(to: url)
             try FileManager.default.setAttributes([.modificationDate: stale], ofItemAtPath: url.path)
@@ -64,11 +64,8 @@ final class DownloadMonitorTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder.appendingPathComponent("assets.part"),
                                                 withIntermediateDirectories: false)
 
-        // Top-level partial files always count; nested ones only while written.
-        XCTAssertEqual(
-            DownloadMonitor.partialDownloadNames(in: folder),
-            ["fresh.crdownload", "top.part"]
-        )
+        // Partial files count only while written, at any depth.
+        XCTAssertEqual(DownloadMonitor.partialDownloadNames(in: folder), ["fresh.crdownload"])
     }
 
     @MainActor

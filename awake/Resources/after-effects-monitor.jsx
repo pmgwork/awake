@@ -24,9 +24,15 @@
         var running = source.exists && active();
         var now = (new Date()).getTime();
         if (running === lastActive && signal.exists && now - lastWrite < 3000) { return; }
-        if (!signal.open('w')) { throw new Error('Awake: allow scripts to write files in Adobe After Effects.'); }
-        signal.write('{"token":"' + config.token + '","active":' + (running ? 'true' : 'false') + '}');
-        signal.close();
+        var opened = signal.open('w');
+        var written = opened && signal.write('{"token":"' + config.token + '","active":' + (running ? 'true' : 'false') + '}') !== false;
+        if (opened) { written = signal.close() !== false && written; }
+        if (!written) {
+            // An earlier "active" report must not outlive a render that ended.
+            if (!running) { signal.remove(); }
+            lastActive = null;
+            throw new Error('Awake: allow scripts to write files in Adobe After Effects.');
+        }
         lastWrite = now;
         lastActive = running;
     }

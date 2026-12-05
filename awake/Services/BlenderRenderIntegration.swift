@@ -78,7 +78,13 @@ nonisolated enum BlenderRenderIntegration {
         """
     }
 
-    enum Status { case unlinked, linked, needsRepair }
+    enum Status {
+        case unlinked, linked, needsRepair
+
+        /// At least one version carries the script, so its renders can be
+        /// reported even while another version still needs repair.
+        var allowsMonitoring: Bool { self != .unlinked }
+    }
 
     enum IntegrationError: LocalizedError {
         case noVersions, conflictingFile(String)

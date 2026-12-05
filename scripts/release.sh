@@ -111,6 +111,11 @@ release_is_draft() {
         && [ "$(gh api "repos/$REPO/releases/$release_id" --jq '.draft' 2>/dev/null)" = "true" ]
 }
 
+check_appcast() {
+    python3 "$PROJECT_DIR/scripts/generate-update-feeds.py" \
+        --repository "$REPO" --tag "$TAG" --check-appcast "$1"
+}
+
 # --- Publish mode ------------------------------------------------------------
 if [ "$MODE" = "publish" ]; then
     release_exists || die "no GitHub Release for $TAG; run scripts/release.sh $VERSION first."
@@ -122,6 +127,14 @@ if [ "$MODE" = "publish" ]; then
             | grep -qx "$required" \
             || die "draft $TAG has no $required asset; re-run scripts/release.sh $VERSION."
     done
+    # Publishing an appcast for another version would make the feed
+    # regeneration fail after the release is already public.
+    CHECK_DIR="$(mktemp -d)"
+    trap 'rm -rf "$CHECK_DIR"' EXIT
+    gh release download "$TAG" --repo "$REPO" --pattern appcast.xml --dir "$CHECK_DIR" \
+        || die "could not download appcast.xml from draft $TAG."
+    check_appcast "$CHECK_DIR/appcast.xml" \
+        || die "the appcast.xml attached to draft $TAG has no signed $VERSION update; re-run scripts/release.sh $VERSION."
 
     if [ "$IS_PRERELEASE" = true ]; then
         run gh release edit "$TAG" --draft=false --prerelease=true --latest=false
@@ -170,14 +183,18 @@ else
     run scripts/package.sh "$VERSION"
 fi
 
-for required in "$ZIP" "$APPCAST"; do
-    [ -f "$required" ] || die "$required not found; run scripts/package.sh $VERSION first."
-done
-[ -f "$DMG" ] || echo "warning: $DMG not found; the release will have no drag-and-drop DMG." >&2
-[ -f "$SHA" ] || echo "warning: $SHA not found; the release will have no checksums." >&2
+if [ "$DRY_RUN" = 1 ] && [ "$SKIP_BUILD" = 0 ]; then
+    # package.sh did not run, so its artifacts cannot be checked yet.
+    echo "[dry-run] the build would produce $ZIP and $APPCAST."
+else
+    for required in "$ZIP" "$APPCAST"; do
+        [ -f "$required" ] || die "$required not found; run scripts/package.sh $VERSION first."
+    done
+    [ -f "$DMG" ] || echo "warning: $DMG not found; the release will have no drag-and-drop DMG." >&2
+    [ -f "$SHA" ] || echo "warning: $SHA not found; the release will have no checksums." >&2
 
-if ! grep -qE "sparkle:(version|shortVersionString)(=\"|>)$BUILD_VERSION(\"|<)" "$APPCAST"; then
-    echo "warning: $APPCAST does not mention $VERSION; it may be stale." >&2
+    check_appcast "$APPCAST" \
+        || die "$APPCAST has no signed $VERSION update; run scripts/package.sh $VERSION again."
 fi
 
 # --- Tag ---------------------------------------------------------------------

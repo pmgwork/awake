@@ -11,7 +11,8 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
     public static let shared = AgentSessionStore()
 
     /// Safety net for orphaned non-terminal sessions (e.g. a missed Stop event
-    /// combined with an unverifiable sourcePID). Deliberately generous: short
+    /// combined with an unverifiable sourcePID). Sessions whose process is
+    /// verified alive by PID and start time never expire. Deliberately generous: short
     /// TTLs are forbidden because long model runs can go hook-silent, so this
     /// only bounds sessions with zero events for a full day. Any fresh event
     /// for the session re-asserts it.
@@ -121,7 +122,10 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
                 }
                 continue
             }
+            // The orphan TTL only covers sessions whose process cannot be
+            // identified; a verified live process may run long without hooks.
             if (event.state == .active || event.state == .waitingForInput),
+               event.sourcePID == nil || event.sourceProcessStartTime == nil,
                now.timeIntervalSince(event.occurredAt) > Self.orphanSessionTTL {
                 if cleaningInvalidFiles, removeIfUnchanged(url: url, event: event) {
                     cachedEvents.removeValue(forKey: url)

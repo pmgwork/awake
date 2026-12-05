@@ -142,7 +142,7 @@ Awake 会把内置的 `AwakeHookBridge` 命令（安装在 `~/Library/Applicatio
 ## 隐私
 
 - 代理检测只使用 `~/Library/Application Support/Awake` 下的本地 Hook 事件，不轮询进程，也不扫描你的项目或文档文件。
-- 下载检测只查看所选文件夹中的文件名（`.download`、`.crdownload`、`.part` 等，跳过隐藏文件）和修改时间。子文件夹中的此类文件仅在最近 10 分钟内有更新时才计入，因此解压后残留的文件不会阻止 Mac 睡眠。
+- 下载检测只查看所选文件夹中的文件名（`.download`、`.crdownload`、`.part` 等，跳过隐藏文件）和修改时间。此类文件仅在最近 10 分钟内有更新时才计入，因此中断的下载和解压后残留的文件不会阻止 Mac 睡眠。
 - 渲染检测仅在「渲染时」开启时运行，每 3 秒检查一次正在运行的进程，不会向外发送任何内容。
   - 渲染专用进程运行时立即开始散热，退出约 10 秒后停止：`aerender`（Adobe After Effects）、`husk` 和 `mantra`（Houdini，包括从窗口启动的渲染），以及带 `-b` 和 `-f`／`-a` 启动的 Blender。
   - Blender 不会向外部报告从窗口启动的渲染。在「设置 → 监视」中首次开启 Blender 时，Awake 会先请求确认，再将 `awake_render_monitor.py` 添加到 `~/Library/Application Support/Blender` 下各个现有版本的 `scripts/startup` 中。链接后请重启 Blender。渲染期间，该脚本会在 `~/Library/Application Support/Awake/render-sessions` 中创建以 Blender 进程 ID 命名的文件。关闭监视会保留链接。点按 Blender 右侧圆圈内的 **…** 可重新安装或解除链接，之后请重启 Blender。解除链接只会删除 Awake 创建的脚本。安装并启动新版 Blender 后，可通过**重新安装**为该版本添加脚本。

@@ -103,7 +103,6 @@ public final class ClosedDisplayModeManager: NSObject, ObservableObject {
 
     private func start() {
         isStopping = false
-        restorationFailed = false
         let process = Process()
         let input = Pipe()
         let output = Pipe()
@@ -124,8 +123,8 @@ public final class ClosedDisplayModeManager: NSObject, ObservableObject {
                 guard let self, self.process === process else { return }
                 self.process = nil
                 self.input = nil
-                if self.isStopping && process.terminationStatus != 0 {
-                    self.restorationFailed = true
+                if self.isStopping {
+                    self.restorationFailed = process.terminationStatus != 0
                 }
                 if self.requested && self.isStopping && process.terminationStatus == 0 {
                     await self.refreshHelperState()
@@ -133,6 +132,9 @@ public final class ClosedDisplayModeManager: NSObject, ObservableObject {
                     self.lastError = L10n.string("Couldn't keep the Mac awake with the lid closed.")
                 } else if process.terminationStatus != 0 {
                     self.lastError = L10n.string("Couldn't restore normal sleep when the lid closes.")
+                    // Try the marker-based recovery once; the warning stays
+                    // until restoration succeeds.
+                    await self.recoverSleepSettingIfNeeded()
                 }
             }
         }
@@ -184,6 +186,7 @@ public final class ClosedDisplayModeManager: NSObject, ObservableObject {
             }
         }
         if status == 0 {
+            if restorationFailed && !requested { lastError = nil }
             restorationFailed = false
             return true
         }
@@ -220,7 +223,8 @@ public final class ClosedDisplayModeManager: NSObject, ObservableObject {
         // A new session checks the helper right away.
         lastAutomaticCheck = nil
         // Called on every heartbeat while idle; @Published fires on every assignment.
-        if lastError != nil { lastError = nil }
+        // A failed restoration stays visible until recovery succeeds.
+        if lastError != nil && !restorationFailed { lastError = nil }
         guard process != nil else { return }
         isStopping = true
         // A normal stop still goes through the helper's restoration path.

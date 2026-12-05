@@ -90,12 +90,19 @@ public final class LowPowerModeManager: NSObject, ObservableObject {
         }
         guard requested, process == nil else { return }
         lastError = nil
+        // A setting that could not be restored is still the user's original
+        // one: hold it again instead of saving the Low Power Mode left behind,
+        // so this session restores it when it ends.
+        if let unrestored = savedState(), unrestored.key == state.key {
+            launch(arguments: ["hold-lowpower"] + unrestored.helperArguments, keepsSavedStateOnFailure: true)
+            return
+        }
         guard !state.isLowPowerEverywhere else { return }
         saveState(state)
         launch(arguments: ["hold-lowpower"] + state.helperArguments)
     }
 
-    private func launch(arguments: [String]) {
+    private func launch(arguments: [String], keepsSavedStateOnFailure: Bool = false) {
         isStopping = false
         let process = Process()
         let input = Pipe()
@@ -139,7 +146,7 @@ public final class LowPowerModeManager: NSObject, ObservableObject {
         } catch {
             output.fileHandleForReading.readabilityHandler = nil
             lastError = error.localizedDescription
-            clearSavedState()
+            if !keepsSavedStateOnFailure { clearSavedState() }
             NSLog("[LowPowerModeManager] Failed to start helper: %@", error.localizedDescription)
         }
     }
