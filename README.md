@@ -14,7 +14,7 @@ A macOS menu bar app that keeps your Mac awake while AI coding agents are runnin
 - **Independent controls** — enable agent, download, and rendering conditions together, and optionally start manual Keep Awake for a fixed duration (15m–2h) or indefinitely.
 - **Cooling** — optional fan control while Keep Awake is on with the lid closed, plus manual cooling in any display setup (Apple Silicon). With an external display connected and the lid closed, automatic cooling leaves fans to macOS. Cooling can also follow rendering in Blender, Adobe After Effects, Adobe Media Encoder, and Houdini.
 - **Battery protection** — turns Keep Awake and automatic cooling off and restores automatic fan control at a configurable battery level (Off, 5–25%, default 20%). Automatic starts stay paused below that level, but you can still start Awake manually.
-- **Display control** — **Keep Screen On** keeps the screen on during a session and also prevents the screen saver and automatic idle lock.
+- **Display control** — **Keep Screen On** keeps an available display on during a session and prevents the screen saver and automatic idle lock. You can still lock the Mac manually.
 - **Closed-lid Low Power Mode** — optionally turns on macOS Low Power Mode while the lid is closed during a session, and restores your previous setting afterwards.
 - **Notifications** — tells you when Awake stops automatically or a protection mechanism fails.
 - **In-app updates** — checks GitHub Releases and installs new versions inside the app (Sparkle, EdDSA-verified); no account required.

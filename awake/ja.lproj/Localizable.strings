@@ -46,7 +46,7 @@
 "These settings apply only while Keep Awake is on." = "これらの設定は、スリープ防止がオンの間だけ適用されます。";
 "Keep Screen On" = "画面をつけたままにする";
 "Also prevents the screen saver and automatic lock." = "スクリーンセーバーや自動ロックも防ぎます。";
-"Couldn't prevent the automatic screen lock." = "画面の自動ロックを防げませんでした。";
+"Couldn't keep the screen on." = "画面をつけたままにできませんでした。";
 "Couldn't return the fans to automatic control. If they stay fast, restart your Mac." = "ファンを自動制御に戻せませんでした。回転が速いままなら、Macを再起動してください。";
 "Fan control failed because the SMC rejected the command. Check the diagnostic log." = "SMCがコマンドを拒否したため、ファンを制御できませんでした。詳しくは診断ログを確認してください。";
 "All downloads finished." = "すべてのダウンロードが完了しました。";

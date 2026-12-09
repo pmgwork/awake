@@ -13,38 +13,15 @@ import IOKit.pwr_mgt
 public final class ScreenBehaviorManager: ObservableObject {
     public static let shared = ScreenBehaviorManager()
 
-    private static let userActivityRefreshInterval: TimeInterval = 30
-
     @Published public private(set) var lastError: String?
 
-    private let screenSaverBundleIdentifier = "com.apple.ScreenSaver.Engine"
-
-    private var screenSaverActivityAssertionID: IOPMAssertionID = 0
-    private var screenSaverPreventionRequested = false
-    private var lastUserActivityDeclaration: Date?
-    private var screenSaverControlFailed = false
-    private var workspaceObserver: NSObjectProtocol?
+    private var displaySleepAssertionID: IOPMAssertionID = 0
+    private var screenPreventionRequested = false
     private var screenLockedObserver: NSObjectProtocol?
     private var screenUnlockedObserver: NSObjectProtocol?
     private var isScreenLocked = false
 
     private init() {
-        workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didLaunchApplicationNotification,
-            object: nil,
-            queue: .main
-        ) { notification in
-            guard
-                let application = notification.userInfo?[NSWorkspace.applicationUserInfoKey]
-                    as? NSRunningApplication
-            else {
-                return
-            }
-            Task { @MainActor in
-                ScreenBehaviorManager.shared.handleApplicationLaunch(application)
-            }
-        }
-
         let distributedCenter = DistributedNotificationCenter.default()
         screenLockedObserver = distributedCenter.addObserver(
             forName: Notification.Name("com.apple.screenIsLocked"),
@@ -52,7 +29,9 @@ public final class ScreenBehaviorManager: ObservableObject {
             queue: .main
         ) { _ in
             Task { @MainActor in
-                ScreenBehaviorManager.shared.isScreenLocked = true
+                let manager = ScreenBehaviorManager.shared
+                manager.isScreenLocked = true
+                manager.updateDisplaySleepAssertion()
             }
         }
         screenUnlockedObserver = distributedCenter.addObserver(
@@ -61,8 +40,9 @@ public final class ScreenBehaviorManager: ObservableObject {
             queue: .main
         ) { _ in
             Task { @MainActor in
-                ScreenBehaviorManager.shared.isScreenLocked = false
-                ScreenBehaviorManager.shared.refreshUserActivityAssertion(force: true)
+                let manager = ScreenBehaviorManager.shared
+                manager.isScreenLocked = false
+                manager.updateDisplaySleepAssertion()
             }
         }
 
@@ -83,106 +63,47 @@ public final class ScreenBehaviorManager: ObservableObject {
         let policy = DisplayBehaviorPolicy(
             lidClosed: lidClosed, hasExternalDisplay: hasExternalDisplay
         )
-        configureScreenSaverPrevention(enabled: sessionActive && keepScreenOn && policy.allowsScreenPrevention)
-        if screenSaverPreventionRequested {
-            stopRunningScreenSaverIfNeeded()
-        }
-        refreshLastError()
+        screenPreventionRequested = sessionActive && keepScreenOn && policy.allowsScreenPrevention
+        updateDisplaySleepAssertion()
     }
 
     @objc private func handleAppWillTerminate() {
-        configureScreenSaverPrevention(enabled: false)
+        screenPreventionRequested = false
+        updateDisplaySleepAssertion()
     }
 
-    private func configureScreenSaverPrevention(enabled: Bool) {
-        screenSaverPreventionRequested = enabled
-
-        guard enabled else {
-            releaseUserActivityAssertion()
-            screenSaverControlFailed = false
+    private func updateDisplaySleepAssertion() {
+        guard screenPreventionRequested, !currentSessionIsLocked else {
+            if displaySleepAssertionID != 0 {
+                IOPMAssertionRelease(displaySleepAssertionID)
+                displaySleepAssertionID = 0
+            }
+            if lastError != nil { lastError = nil }
             return
         }
 
-        // Declaring user activity resets macOS's user-idle timer, so the display
-        // stays on and the idle screen saver and automatic lock never begin.
-        refreshUserActivityAssertion()
-    }
+        guard displaySleepAssertionID == 0 else { return }
 
-    private func refreshUserActivityAssertion(force: Bool = false) {
-        guard screenSaverPreventionRequested, !currentSessionIsLocked else { return }
-
-        let now = Date()
-        if !force,
-            let lastUserActivityDeclaration,
-            now.timeIntervalSince(lastUserActivityDeclaration)
-                < Self.userActivityRefreshInterval
-        {
-            return
-        }
-
-        let result = IOPMAssertionDeclareUserActivity(
-            "Awake: Preventing Automatic Screen Lock" as CFString,
-            kIOPMUserActiveLocal,
-            &screenSaverActivityAssertionID
+        // Power management's user-activity assertion does not reset
+        // loginwindow's screen saver idle timer. Hold the display awake
+        // for the entire eligible session so macOS can suppress idle activation.
+        var assertionID: IOPMAssertionID = 0
+        let result = IOPMAssertionCreateWithName(
+            kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn),
+            "Awake: Keep Screen On" as CFString,
+            &assertionID
         )
-        guard result == kIOReturnSuccess, screenSaverActivityAssertionID != 0 else {
-            screenSaverControlFailed = true
-            NSLog(
-                "[ScreenBehaviorManager] Failed to declare continuous user activity: %d", result)
+        guard result == kIOReturnSuccess, assertionID != 0 else {
+            if lastError == nil {
+                lastError = L10n.string("Couldn't keep the screen on.")
+                NSLog("[ScreenBehaviorManager] Failed to prevent display sleep: %d", result)
+            }
             return
         }
 
-        lastUserActivityDeclaration = now
-        screenSaverControlFailed = false
-    }
-
-    private func releaseUserActivityAssertion() {
-        if screenSaverActivityAssertionID != 0 {
-            IOPMAssertionRelease(screenSaverActivityAssertionID)
-            screenSaverActivityAssertionID = 0
-        }
-        lastUserActivityDeclaration = nil
-    }
-
-    private func handleApplicationLaunch(_ application: NSRunningApplication) {
-        guard screenSaverPreventionRequested, !currentSessionIsLocked,
-            application.bundleIdentifier == screenSaverBundleIdentifier
-        else {
-            return
-        }
-        terminateScreenSaver(application)
-    }
-
-    private func stopRunningScreenSaverIfNeeded() {
-        guard !currentSessionIsLocked else { return }
-        for application in NSWorkspace.shared.runningApplications
-        where application.bundleIdentifier == screenSaverBundleIdentifier {
-            terminateScreenSaver(application)
-        }
-    }
-
-    private func terminateScreenSaver(_ application: NSRunningApplication) {
-        refreshUserActivityAssertion(force: true)
-        guard application.terminate() else {
-            screenSaverControlFailed = true
-            refreshLastError()
-            NSLog("[ScreenBehaviorManager] Could not stop ScreenSaverEngine")
-            return
-        }
-        screenSaverControlFailed = false
-        refreshLastError()
-        NSLog("[ScreenBehaviorManager] Prevented ScreenSaverEngine from remaining active")
-    }
-
-    private func refreshLastError() {
-        let error: String?
-        if screenSaverPreventionRequested && screenSaverControlFailed {
-            error = L10n.string("Couldn't prevent the automatic screen lock.")
-        } else {
-            error = nil
-        }
-        // Runs on every heartbeat; @Published fires on every assignment.
-        if lastError != error { lastError = error }
+        displaySleepAssertionID = assertionID
+        if lastError != nil { lastError = nil }
     }
 
     private var currentSessionIsLocked: Bool {
