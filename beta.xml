@@ -1,6 +1,27 @@
 <?xml version='1.0' encoding='utf-8'?>
 <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Awake Beta Updates</title><link>https://github.com/pmgwork/awake</link><description>Awake beta update feed</description><item>
             <title>0.6.3</title>
+            <pubDate>Wed, 09 Dec 2026 09:51:24 +0900</pubDate>
+            <link>https://github.com/PMGWork/awake</link>
+            <sparkle:version>0.6.3b4</sparkle:version>
+            <sparkle:shortVersionString>0.6.3-beta.4</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="markdown">This is a beta release. To receive it in-app, enable **Settings → General → Receive Beta Updates**.
+
+## What's Changed Since Beta 3
+
+- Fixed **Keep Screen On** allowing macOS to start the screen saver and lock the screen after a period of inactivity. Keep Awake now holds a display-sleep assertion while a display is available. Manual locking remains available.
+
+## Installation
+
+Awake requires macOS 26.0 or later and supports Apple silicon and Intel Macs. Download `Awake-0.6.3-beta.4.zip` or `Awake-0.6.3-beta.4.dmg` and move `Awake.app` to `/Applications`. If you already receive beta updates, use **Settings → General → Check Now**.
+
+[Full Changelog](https://github.com/PMGWork/awake/compare/v0.6.3-beta.3...v0.6.3-beta.4)
+</description>
+            <enclosure url="https://github.com/PMGWork/awake/releases/download/v0.6.3-beta.4/Awake-0.6.3-beta.4.zip" length="4934776" type="application/octet-stream" sparkle:edSignature="azX3nJG09GA7AlefRRhY6KJKNn7zpR65jRZOlwNbFb5hCfyJXAetlyWXi+WXHB2Zdty2WeTGemuGXfAMdT8iDA==" />
+        </item>
+    <item>
+            <title>0.6.3</title>
             <pubDate>Sun, 06 Dec 2026 05:38:16 +0900</pubDate>
             <link>https://github.com/PMGWork/awake</link>
             <sparkle:version>0.6.3b3</sparkle:version>
