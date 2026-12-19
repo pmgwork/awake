@@ -92,7 +92,7 @@ awake cooling start --duration 10m
 awake cooling auto awake on
 awake cooling auto render on
 awake cooling speed automatic 75
-awake cooling speed manual 50
+awake cooling speed manual 60
 awake cooling stop
 awake cooling stop --all
 awake cooling status --json
@@ -100,7 +100,7 @@ awake cooling status --json
 
 手动防止睡眠和手动散热模式接受 `indefinitely`（无限期）和 `timer`（定时）。`awake mode` 和 `awake cooling mode` 不带值时显示当前状态。`status --json` 中的 `mode` 表示所选手动模式（`indefinitely` 或 `timer`），`cooling.mode` 表示所选手动散热模式。选择 `timer` 或 `indefinitely` 仅停止此前的手动会话并等待启动。选择 `timer` 时，`awake start --mode timer` 和 `awake cooling start` 会使用保存的时长。`awake auto <agent|download|render> <on|off>` 与 `awake cooling auto <awake|render> <on|off>` 可在不影响手动会话及其他条件的情况下独立切换各自动条件。`cooling stop` 仅停止手动散热；`cooling stop --all` 还会关闭两个自动散热开关。指定时长意味着 `timer`，与 `indefinitely` 同时使用会被拒绝。
 
-散热时长与应用预设一致：`5m`、`10m`、`15m` 或 `30m`；自动和手动风扇速度支持 `50`、`75` 或 `100` 百分比。启动散热、启用自动散热或更改速度需要已安装的辅助工具；CLI 不会安装工具或请求授权。电池保护、合盖及外接显示器规则仍然适用。启动被拒绝时保留当前模式和定时器。`status` 包含嵌套的 `cooling` 状态：`armed` 表示自动或手动散热已启用，`active` 表示当前策略要求散热，`fanControl` 表示控制器已应用的模式（`auto` 或百分比，并非实测转速）。风扇控制是异步的，请再次查看 `status` 以确认结果或错误。`waitingForActivity` 表示自动条件已开启且防止睡眠正在等待活动。`manualActive`、`agentMonitoringEnabled`、`downloadMonitoringEnabled`、`renderMonitoringEnabled`、`agentActive`、`downloadActive` 和 `renderActive` 分别报告独立控制与运行状态。`automaticEnabled`／`automaticActive`、`renderEnabled`／`renderActive` 与 `manualArmed`／`manualActive` 分别报告自动、渲染与手动散热状态。散热与防止睡眠保持独立。
+散热时长与应用预设一致：`5m`、`10m`、`15m` 或 `30m`；自动散热可选择 `50`、`75` 或 `100`，手动散热可选择 `40`、`50`、`60`、`75`、`80` 或 `100`（百分比）。启动散热、启用自动散热或更改速度需要已安装的辅助工具；CLI 不会安装工具或请求授权。电池保护、合盖及外接显示器规则仍然适用。启动被拒绝时保留当前模式和定时器。`status` 包含嵌套的 `cooling` 状态：`armed` 表示自动或手动散热已启用，`active` 表示当前策略要求散热，`fanControl` 表示控制器已应用的模式（`auto` 或百分比，并非实测转速）。风扇控制是异步的，请再次查看 `status` 以确认结果或错误。`waitingForActivity` 表示自动条件已开启且防止睡眠正在等待活动。`manualActive`、`agentMonitoringEnabled`、`downloadMonitoringEnabled`、`renderMonitoringEnabled`、`agentActive`、`downloadActive` 和 `renderActive` 分别报告独立控制与运行状态。`automaticEnabled`／`automaticActive`、`renderEnabled`／`renderActive` 与 `manualArmed`／`manualActive` 分别报告自动、渲染与手动散热状态。散热与防止睡眠保持独立。
 
 ## 代理集成
 
@@ -121,7 +121,7 @@ Awake 会把内置的 `AwakeHookBridge` 命令（安装在 `~/Library/Applicatio
 
 ## 散热
 
-自动散热跟随防止睡眠，可与手动散热同时启用。选择时长不会关闭自动散热。手动运行期间优先使用手动风扇速度；停止或定时结束后，条件满足时自动散热继续运行。使用「防止睡眠期间」开关控制自动散热。手动散热先选择预设（∞／5 分／10 分／15 分／30 分），然后点按**开始散热**。可在「设置 → 散热」中分别设置**自动散热**（防止睡眠期间、渲染时）与**手动散热**（不限时、指定时长）的风扇速度。新安装时两者默认为 100%，已有的风扇速度设置会迁移到两者。散热停止或暂停时，由 macOS 控制风扇。
+自动散热跟随防止睡眠，可与手动散热同时启用。选择时长不会关闭自动散热。手动运行期间优先使用手动风扇速度；停止或定时结束后，条件满足时自动散热继续运行。使用「防止睡眠期间」开关控制自动散热。手动散热先选择时长（∞／5 分／10 分／15 分／30 分），然后在下方滑块上点按 **40%、60%、80% 或 100%**，或拖到相应位置后松开即可启动。调整速度不会重置计时器。滑回 **Auto** 只会停止手动散热。通过设置或 CLI 选择 50% 或 75% 后，手动散热期间滑块也会显示该值。可在「设置 → 散热」中分别设置**自动散热**（防止睡眠期间、渲染时）与**手动散热**（不限时、指定时长）的风扇速度。新安装时两者默认为 100%，已有的风扇速度设置会迁移到两者。散热停止或暂停时，由 macOS 控制风扇。
 
 | 模式 | 行为 |
 |---|---|
@@ -145,7 +145,7 @@ Awake 会把内置的 `AwakeHookBridge` 命令（安装在 `~/Library/Applicatio
 - 下载检测只查看所选文件夹中的文件名（`.download`、`.crdownload`、`.part` 等，跳过隐藏文件）和修改时间。此类文件仅在最近 10 分钟内有更新时才计入，因此中断的下载和解压后残留的文件不会阻止 Mac 睡眠。
 - 渲染检测仅在「渲染时」开启时运行，每 3 秒检查一次正在运行的进程，不会向外发送任何内容。
   - 渲染专用进程运行时立即开始散热，退出约 10 秒后停止：`aerender`（Adobe After Effects）、`husk` 和 `mantra`（Houdini，包括从窗口启动的渲染），以及带 `-b` 和 `-f`／`-a` 启动的 Blender。
-  - Blender 不会向外部报告从窗口启动的渲染。在「设置 → 监视」中首次开启 Blender 时，Awake 会先请求确认，再将 `awake_render_monitor.py` 添加到 `~/Library/Application Support/Blender` 下各个现有版本的 `scripts/startup` 中。链接后请重启 Blender。渲染期间，该脚本会在 `~/Library/Application Support/Awake/render-sessions` 中创建以 Blender 进程 ID 命名的文件。关闭监视会保留链接。点按 Blender 右侧圆圈内的 **…** 可重新安装或解除链接，之后请重启 Blender。解除链接只会删除 Awake 创建的脚本。安装并启动新版 Blender 后，可通过**重新安装**为该版本添加脚本。
+  - Blender 不会向外部报告从窗口启动的渲染。在「设置 → 监视」中首次开启 Blender 时，Awake 会先请求确认，再将 `awake_render_monitor.py` 添加到 `~/Library/Application Support/Blender` 下各个现有版本的 `scripts/startup` 中。链接后请重启 Blender。渲染期间，该脚本会在 `~/Library/Application Support/Awake/render-sessions` 中创建以 Blender 进程 ID 命名的文件。关闭监视会保留链接。点按 Blender 右侧圆圈内的 **…** 可重新安装或解除链接，之后请重启 Blender。解除链接只会删除 Awake 创建的脚本。安装并启动新版 Blender 后，可通过**修复**为该版本添加脚本。
   - 对于从 Adobe After Effects 窗口启动的渲染，可在「设置 → 监视」中开启 Adobe After Effects，或点击右侧圆圈内的 **…** 选择**链接**。允许 macOS 自动化访问，并在 Adobe After Effects 中启用 **Allow Scripts to Write Files and Access Network**。Awake 为每个运行中的 AE 实例加载仅在当前会话中使用的脚本，根据渲染队列项目状态控制散热，不保存项目。暂停、停止、错误或完成后，散热会在约 10 秒后停止。关闭监视或选择**解除链接**会删除会话文件；回调会等到 AE 不再渲染或暂停后恢复。修改权限后可选择**重新连接**。Awake 重启后会保留关联设置。如果连接时渲染已经开始，可能要等 AE 恢复响应后才能检测。`aerender` 无需关联也可检测。
   - 除 Media Encoder 外，只检测渲染专用进程和 Blender／Adobe After Effects 的渲染通知，不包括预览和编辑过程，也不根据 CPU 负载推测状态。Awake 读取可执行文件名、Blender 的启动参数及已关联应用的渲染通知。
   - Adobe Media Encoder 根据自身进程及子进程的持续 CPU 或 GPU 负载判断。CPU 达到一个核心的负载或 GPU 时间达到20%并持续约10秒后开始散热；CPU 低于半个核心且 GPU 时间低于10%并持续约30秒后停止。此方式根据负载推测，因此导入或分析也可能触发。无法取得 GPU 数据时仅使用 CPU，不使用整台 Mac 的 GPU 负载。不需要链接脚本或管理员授权。

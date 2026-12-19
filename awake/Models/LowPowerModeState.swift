@@ -28,6 +28,16 @@ nonisolated struct LowPowerModeState: Codable, Equatable, Sendable {
         [key, battery.map(String.init) ?? "-", ac.map(String.init) ?? "-"]
     }
 
+    /// Arguments for `hold-lowpower`: sources that are already in Low Power Mode
+    /// pass "-" so the helper never modifies or overwrites them.
+    var holdHelperArguments: [String] {
+        func argument(_ value: Int?) -> String {
+            guard let value, value != Self.lowPowerValue else { return "-" }
+            return String(value)
+        }
+        return [key, argument(battery), argument(ac)]
+    }
+
     /// The part of this saved state that still needs restoring: only the
     /// sources that are still in the Low Power Mode Awake turned on, so a
     /// change the user made in the meantime is kept. `nil` when nothing needs

@@ -71,6 +71,14 @@ final class AfterEffectsRenderIntegration: ObservableObject {
                     .appendingPathComponent("pmgwork.awake-ae-\(token)", isDirectory: true)
                 sessions[pid] = Session(launch: app.launchDate, token: token, directory: directory)
             }
+            if var existing = sessions[pid], existing.attached,
+               !FileManager.default.fileExists(atPath: existing.control.path) {
+                // macOS can clean $TMPDIR after days of uptime, causing the AE
+                // script to dispose itself. Mark unattached so we re-create the
+                // control file and re-attach on this pass.
+                existing.attached = false
+                sessions[pid] = existing
+            }
             guard var session = sessions[pid], !session.attached, !session.attempting,
                   session.nextAttempt <= Date() else { continue }
             do {

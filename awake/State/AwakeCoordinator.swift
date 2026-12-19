@@ -105,6 +105,9 @@ public final class AwakeCoordinator: ObservableObject {
         if settings.selectedMode == .timer {
             setTimerEndDate(Date().addingTimeInterval(settings.selectedTimerDuration))
             updateRemainingTimerSeconds()
+        } else {
+            remainingTimerSeconds = 0
+            setTimerEndDate(nil)
         }
 
         evaluateState()
@@ -155,13 +158,17 @@ public final class AwakeCoordinator: ObservableObject {
     }
 
     /// Legacy automatic mode commands now enable the independent switch.
-    public func selectCoolingMode(_ mode: CoolingMode) {
+    public func selectCoolingMode(_ mode: CoolingMode, duration: TimeInterval? = nil, stopRunning: Bool = false) {
         if mode == .whileKeepAwakeIsOn {
             setAutomaticCoolingEnabled(true)
             return
         }
-        guard settings.coolingMode != mode else { return }
+        let durationChanged = mode == .timed && duration.map { $0 > 0 && settings.forcedCoolingDuration != $0 } == true
+        guard settings.coolingMode != mode || durationChanged || (stopRunning && settings.coolingArmed) else { return }
         settings.coolingMode = mode
+        if let duration, duration > 0 {
+            settings.forcedCoolingDuration = duration
+        }
         stopManualCooling()
     }
 
@@ -201,9 +208,15 @@ public final class AwakeCoordinator: ObservableObject {
         evaluateState()
     }
 
-    public func toggleCooling() {
-        if settings.coolingArmed {
+    func selectManualFanSpeed(_ mode: FanMode) {
+        if mode == .auto {
             stopManualCooling()
+            return
+        }
+        guard canUseForcedCooling else { return }
+        settings.manualCoolingFanMode = mode
+        if settings.coolingArmed {
+            evaluateState()
         } else {
             startCooling()
         }
@@ -295,7 +308,7 @@ public final class AwakeCoordinator: ObservableObject {
         evaluateState()
     }
 
-    public func selectMode(_ mode: KeepAwakeModeType) {
+    public func selectMode(_ mode: KeepAwakeModeType, duration: TimeInterval? = nil, stopRunning: Bool = false) {
         // Retain the legacy CLI names as independent automation commands.
         if mode == .whileAgentRunning {
             setAgentMonitoringEnabled(true)
@@ -305,12 +318,16 @@ public final class AwakeCoordinator: ObservableObject {
             setDownloadMonitoringEnabled(true)
             return
         }
-        guard settings.selectedMode != mode else { return }
+        let durationChanged = mode == .timer && duration.map { $0 > 0 && settings.selectedTimerDuration != $0 } == true
+        guard settings.selectedMode != mode || durationChanged || (stopRunning && isManualKeepAwakeActive) else { return }
         lowBatteryManualOverride = false
         isManualKeepAwakeActive = false
         remainingTimerSeconds = 0
         setTimerEndDate(nil)
         settings.selectedMode = mode
+        if let duration, duration > 0 {
+            settings.selectedTimerDuration = duration
+        }
         evaluateState()
     }
 
@@ -395,10 +412,10 @@ public final class AwakeCoordinator: ObservableObject {
         if isRenderKeepAwakeActive != policy.render { isRenderKeepAwakeActive = policy.render }
         if isActive != policy.active { isActive = policy.active }
         if !isActive { lowBatteryManualOverride = false }
-        if wasDownloading && !downloadMonitor.isDownloading && completionReason == nil {
+        if wasDownloading && settings.downloadMonitoringEnabled && !downloadMonitor.isDownloading && completionReason == nil {
             completionReason = L10n.string("All downloads finished.")
         }
-        if wasRendering && !renderMonitor.isRendering && completionReason == nil {
+        if wasRendering && settings.renderKeepAwakeEnabled && !renderMonitor.isRendering && completionReason == nil {
             completionReason = L10n.string("Rendering finished.")
         }
         if wasActive && !isActive, let completionReason {
@@ -448,10 +465,10 @@ public final class AwakeCoordinator: ObservableObject {
             settings.coolingArmed = false
             resetCoolingState()
         }
-        if isCoolingCutOffByLowBattery && (settings.automaticCoolingEnabled || settings.renderCoolingEnabled) {
-            settings.automaticCoolingEnabled = false
-            settings.renderCoolingEnabled = false
-            if wasAutomaticCoolingActive, let batteryLevel = powerMonitor.batteryLevel {
+        if isCoolingCutOffByLowBattery && wasAutomaticCoolingActive {
+            if isAutomaticCoolingActive { settings.automaticCoolingEnabled = false }
+            if isRenderCoolingActive { settings.renderCoolingEnabled = false }
+            if let batteryLevel = powerMonitor.batteryLevel {
                 sendNotification(
                     title: L10n.string("Automatic Cooling Stopped"),
                     body: L10n.format("Battery is at %d%%, so automatic cooling stopped.", batteryLevel),
@@ -550,8 +567,15 @@ public final class AwakeCoordinator: ObservableObject {
 
         settings.$enabledRenderApps
             .removeDuplicates()
+            .dropFirst()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] apps in self?.renderMonitor.updateEnabledApps(apps) }
+            .sink { [weak self] apps in
+                guard let self else { return }
+                if self.renderMonitor.renderingApps.intersection(apps).isEmpty {
+                    self.isRenderKeepAwakeActive = false
+                }
+                self.renderMonitor.updateEnabledApps(apps)
+            }
             .store(in: &cancellables)
 
         Publishers.CombineLatest(settings.$renderKeepAwakeEnabled, settings.$renderCoolingEnabled)
@@ -574,9 +598,14 @@ public final class AwakeCoordinator: ObservableObject {
 
         settings.$downloadFolderPath
             .removeDuplicates()
+            .dropFirst()
             .receive(on: DispatchQueue.main)
-            .sink { path in
-                AwakeCoordinator.shared.downloadMonitor.updateFolder(path: path)
+            .sink { [weak self] path in
+                guard let self else { return }
+                // Switching folders ends the old folder's contribution without
+                // announcing that downloads in the old folder finished.
+                self.isDownloadKeepAwakeActive = false
+                self.downloadMonitor.updateFolder(path: path)
             }
             .store(in: &cancellables)
 

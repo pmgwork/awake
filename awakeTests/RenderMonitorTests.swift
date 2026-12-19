@@ -2,6 +2,37 @@ import XCTest
 @testable import awake
 
 final class RenderMonitorTests: XCTestCase {
+    @MainActor
+    func testUnlinkedRenderersCannotKeepAnExportActive() {
+        let monitor = RenderMonitor()
+        let sample = RenderProcessSampler.Sample(date: Date(), signaledApps: [.blender, .afterEffects], ameLoad: nil)
+        monitor.consume(sample, monitored: monitor.enabledApps, aeRendering: true)
+        XCTAssertEqual(monitor.renderingApps, [.blender, .afterEffects])
+        let monitored = monitor.enabledApps.filter { $0.canMonitor(afterEffectsLinked: false, blenderLinked: false) }
+        monitor.consume(sample, monitored: monitored, aeRendering: true)
+        XCTAssertFalse(monitor.isRendering)
+    }
+
+    @MainActor
+    func testMediaEncoderContinuesWhenAnotherAppIsDisabled() {
+        let monitor = RenderMonitor()
+        func sample(_ time: Double) {
+            let load = AMELoadSampler.Sample(uptime: time, isRunning: true,
+                cpu: [1: .init(start: 1, seconds: 2 * time)], gpu: [:])
+            monitor.consume(.init(date: Date(), signaledApps: [], ameLoad: load),
+                            monitored: monitor.enabledApps, aeRendering: false)
+        }
+        for time in stride(from: 0.0, through: 15, by: 3) { sample(time) }
+        XCTAssertEqual(monitor.renderingApps, [.mediaEncoder])
+        monitor.updateEnabledApps(monitor.enabledApps.subtracting([.houdini]))
+        sample(18)
+        XCTAssertEqual(monitor.renderingApps, [.mediaEncoder])
+        monitor.updateEnabledApps([])
+        monitor.updateEnabledApps([.mediaEncoder])
+        sample(21)
+        XCTAssertFalse(monitor.isRendering)
+    }
+
     func testSignalStartsAtOnceAndBridgesShortGaps() {
         var detector = RenderActivityDetector()
         let start = Date()

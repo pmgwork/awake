@@ -7,13 +7,17 @@
 # (create it once with dist/sparkle-tools/bin/generate_keys).
 #
 # Usage:
-#   scripts/package.sh [version]
+#   scripts/package.sh <version>
 #   e.g. scripts/package.sh 0.6.0 or scripts/package.sh 0.6.0-beta.1
 # Output: dist/Awake-<version>.zip (+ .dmg when hdiutil available),
 #         dist/Awake-<version>.sha256, dist/appcast.xml
 set -eu
 
-VERSION="${1:-0.4.1}"
+VERSION="${1:-}"
+if [ -z "$VERSION" ]; then
+  echo 'Usage: scripts/package.sh <version> (e.g. 0.6.0 or 0.6.0-beta.1)' >&2
+  exit 1
+fi
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DIST_DIR="$PROJECT_DIR/dist"
 . "$PROJECT_DIR/scripts/release-version.sh"

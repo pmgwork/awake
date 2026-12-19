@@ -95,14 +95,14 @@
 "Set Up Later" = "あとで設定";
 "Continue" = "続ける";
 "Done" = "完了";
-"Stay awake while your linked agents are working." = "連携したエージェントが作業している間、スリープを防ぎます。";
-"Stay awake for a set time, then sleep as usual." = "指定した時間だけスリープを防ぎ、終わったら通常どおりスリープします。";
+"Stay awake while linked coding agents work." = "連携したエージェントの作業中はスリープを防ぎます。";
+"Keep your Mac awake for a time you choose." = "指定した時間だけスリープを防ぎます。";
 "Version" = "バージョン";
 "About" = "情報";
 "Not Checked" = "未確認";
 "Delete" = "削除";
 "Monitor %@" = "%@を監視";
-"Awake keeps your Mac awake while AI coding agents work, even with the lid closed. This short guide sets up the essentials." = "AwakeはAIコーディングエージェントの作業中、蓋を閉じていてもMacのスリープを防ぎます。\nこのガイドで基本の設定を済ませましょう。";
+"Keep your Mac awake for as long as your work takes." = "作業が終わるまで、Macのスリープを防ぎます。";
 "You're Ready" = "準備完了";
 "Back" = "戻る";
 "Show Welcome Guide…" = "ウェルカムガイドを表示…";
@@ -143,8 +143,6 @@
 "Cooling Mode" = "冷却モード";
 "5m" = "5分";
 "10m" = "10分";
-"Start Cooling" = "冷却を開始";
-"Stop Cooling" = "冷却を停止";
 "Keep Awake" = "スリープ防止";
 "Monitor" = "監視";
 "Permissions" = "権限";
@@ -160,6 +158,7 @@
 "Follows Keep Awake in every mode. Runs only with the lid closed." = "どのスリープ防止モードでも連動し、蓋を閉じている間だけ冷却します。";
 "Automatic Cooling" = "自動冷却";
 "Manual Cooling" = "手動冷却";
+"Manual Fan Speed" = "手動ファン速度";
 "Automatic applies to While Keep Awake Is On and While Rendering. Manual applies to ∞ and timed cooling." = "自動冷却は「スリープ防止と連動」「レンダリング中」、手動冷却は「∞」や時間指定の冷却に適用されます。";
 "Automatic Cooling Stopped" = "自動冷却を停止しました";
 "Battery is at %d%%, so automatic cooling stopped." = "バッテリー残量が%d%%になったため、自動冷却を停止しました。";
@@ -174,10 +173,10 @@
 "You can change these later in Settings." = "あとから設定でいつでも変更できます。";
 "Get Started" = "はじめる";
 "Step %d of %d" = "ステップ %1$d / %2$d";
-"Stay awake until the downloads in a folder finish." = "フォルダのダウンロードが終わるまでスリープを防ぎます。";
-"Run the fans faster while Keep Awake is on with the lid closed, while rendering, or start cooling yourself." = "蓋を閉じたスリープ防止中やレンダリング中にファンを強めに回したり、手動で冷却を始めたりできます。";
+"Stay awake until your downloads finish." = "ダウンロードが終わるまでスリープを防ぎます。";
+"Cool your Mac during renders or set the fan speed yourself." = "レンダリング中の自動冷却と、手動での風量調整ができます。";
 "Left-Click the Cup" = "カップを左クリック";
-"Choose a mode and start Keep Awake or Cooling." = "モードを選んで、スリープ防止や冷却を開始します。";
+"Start Keep Awake or drag the fan slider to start cooling." = "スリープ防止を開始したり、スライダーで冷却の強さを選んだりできます。";
 "Right-Click the Cup" = "カップを右クリック";
 "Start or stop manual Keep Awake with one click." = "手動のスリープ防止をワンクリックで開始・停止します。";
 "OK" = "OK";
@@ -219,3 +218,5 @@
 "Awake connects to Adobe After Effects through macOS Automation. Allow Automation access and enable Allow Scripts to Write Files and Access Network in Adobe After Effects. Your project is not saved or changed." = "macOSのオートメーション経由でAdobe After Effectsに接続します。オートメーションを許可し、Adobe After Effectsの環境設定で「スクリプトによるファイルへの書き込みとネットワークへのアクセスを許可」を有効にしてください。プロジェクトが保存・変更されることはありません。";
 "Adobe After Effects integration failed. Check Automation permission and allow scripts to write files in Adobe After Effects." = "Adobe After Effectsと連携できません。オートメーションの許可と、スクリプトによるファイル書き込みの設定を確認してください。";
 "Link to monitor the render queue." = "連携するとレンダーキューを監視できます。";
+"Click or drag to start manual cooling. Auto stops manual cooling and keeps automatic rules enabled." = "クリックまたはドラッグで手動冷却を開始します。Autoに戻すと手動冷却だけが止まり、自動冷却の設定は変わりません。";
+"Look for the cup in your menu bar." = "メニューバーのカップが目印です。";

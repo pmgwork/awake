@@ -58,6 +58,7 @@ public final class FanController: ObservableObject {
         // Let a helper that is still starting up give up instead of blocking
         // termination behind the SMC engage.
         SMCHelper.shared.requestTermination()
+        SMCHelper.shared.cancelPendingFanControlLease()
         queue.sync {
             _ = SMCHelper.shared.setFanAuto(allowAuthorizationPrompt: false)
         }
@@ -70,6 +71,9 @@ public final class FanController: ObservableObject {
             failedAt = nil
         }
         requestedMode = mode
+        if let inFlight = modeInFlight, inFlight != .auto, inFlight != mode {
+            SMCHelper.shared.cancelPendingFanControlLease()
+        }
         applyRequestedModeIfNeeded()
     }
 
@@ -93,28 +97,26 @@ public final class FanController: ObservableObject {
             failedAt = nil
         }
         requestedMode = .auto
+        if let inFlight = modeInFlight, inFlight != .auto {
+            SMCHelper.shared.cancelPendingFanControlLease()
+        }
         applyRequestedModeIfNeeded()
     }
 
-    private func applyRequestedModeIfNeeded() {
+    private func applyRequestedModeIfNeeded(force: Bool = false) {
         guard modeInFlight == nil else { return }
         guard failedMode != requestedMode else { return }
-        guard requestedMode != activeMode || controlError != nil else { return }
+        guard force || requestedMode != activeMode || controlError != nil else { return }
 
         let mode = requestedMode
         modeInFlight = mode
         let allowsPrompt = mode == .auto && restorePromptAllowed
         if mode == .auto { restorePromptAllowed = false }
         queue.async {
-            switch mode {
-            case .auto:
+            if mode == .auto {
                 self.performRestoreAuto(allowAuthorizationPrompt: allowsPrompt)
-            case .maximum:
-                self.performApplyMaximumCooling()
-            case .aggressive:
-                self.performApplyAggressiveCooling()
-            case .moderate:
-                self.performApplyModerateCooling()
+            } else {
+                self.performApplyCooling(mode)
             }
         }
     }
@@ -133,42 +135,11 @@ public final class FanController: ObservableObject {
         }
     }
 
-    private nonisolated func performApplyMaximumCooling() {
-        NSLog("[FanController] Applying Maximum Fan Cooling for Closed Lid Mode")
-        let success = self.executeSMCFanSpeed(targetMode: .maximum)
-
+    private nonisolated func performApplyCooling(_ mode: FanMode) {
+        let success = SMCHelper.shared.setFanSpeed(mode)
         Task { @MainActor in
-            let controller = FanController.shared
-            controller.finishApplying(
-                mode: .maximum,
-                success: success,
-                errorMessage: L10n.string("Fan control failed because the SMC rejected the command. Check the diagnostic log.")
-            )
-        }
-    }
-
-    private nonisolated func performApplyAggressiveCooling() {
-        NSLog("[FanController] Applying Aggressive Fan Cooling")
-        let success = self.executeSMCFanSpeed(targetMode: .aggressive)
-
-        Task { @MainActor in
-            let controller = FanController.shared
-            controller.finishApplying(
-                mode: .aggressive,
-                success: success,
-                errorMessage: L10n.string("Fan control failed because the SMC rejected the command. Check the diagnostic log.")
-            )
-        }
-    }
-
-    private nonisolated func performApplyModerateCooling() {
-        NSLog("[FanController] Applying Moderate Fan Cooling")
-        let success = self.executeSMCFanSpeed(targetMode: .moderate)
-
-        Task { @MainActor in
-            let controller = FanController.shared
-            controller.finishApplying(
-                mode: .moderate,
+            FanController.shared.finishApplying(
+                mode: mode,
                 success: success,
                 errorMessage: L10n.string("Fan control failed because the SMC rejected the command. Check the diagnostic log.")
             )
@@ -182,17 +153,16 @@ public final class FanController: ObservableObject {
             failedAt = nil
             activeMode = mode
             controlError = nil
-        } else {
+        } else if requestedMode == mode {
             failedMode = mode
             failedAt = Date()
             controlError = errorMessage
         }
 
-        // The policy may have changed while the SMC command was running. Apply
-        // the latest request immediately instead of leaving requested/active
-        // state out of sync until another lid event.
         if requestedMode != mode {
-            applyRequestedModeIfNeeded()
+            // An exited helper cannot confirm rollback. Even if the request
+            // reverted to the previous mode, explicitly apply it again.
+            applyRequestedModeIfNeeded(force: !success)
         }
     }
 
@@ -212,20 +182,6 @@ public final class FanController: ObservableObject {
     }
 
     // MARK: - SMC Control Implementations
-    private nonisolated func executeSMCFanSpeed(targetMode: FanMode) -> Bool {
-        NSLog("[FanController] Sending fan control command to AppleSMC (Mode: %@)", targetMode.rawValue)
-        switch targetMode {
-        case .maximum:
-            return SMCHelper.shared.setFanMaximum()
-        case .aggressive:
-            return SMCHelper.shared.setFanAggressive()
-        case .moderate:
-            return SMCHelper.shared.setFanModerate()
-        case .auto:
-            return false
-        }
-    }
-
     private nonisolated func executeSMCRestoreAuto(allowAuthorizationPrompt: Bool) -> Bool {
         NSLog("[FanController] Sending fan auto restore command to AppleSMC")
         return SMCHelper.shared.setFanAuto(allowAuthorizationPrompt: allowAuthorizationPrompt)

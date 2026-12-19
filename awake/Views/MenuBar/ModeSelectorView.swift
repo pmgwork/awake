@@ -81,39 +81,12 @@ struct ModeSelectorView: View {
     }
 
     private var timerPresetsRow: some View {
-        HStack(spacing: 4) {
-            Button {
-                coordinator.selectMode(.indefinitely)
-            } label: {
-                presetLabel("∞", selected: settings.selectedMode == .indefinitely, infinity: true)
-            }
-            .help(L10n.string("Indefinitely"))
-            .accessibilityLabel(L10n.string("Indefinitely"))
-            .accessibilityAddTraits(settings.selectedMode == .indefinitely ? .isSelected : [])
-
-            ForEach(TimerPreset.standardPresets) { preset in
-                let selected = settings.selectedMode == .timer && settings.selectedTimerDuration == preset.duration
-                Button {
-                    coordinator.selectMode(.timer)
-                    coordinator.setTimerDuration(preset.duration)
-                } label: {
-                    presetLabel(L10n.string(preset.title), selected: selected)
-                }
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
+        DurationPresetRow(
+            presets: TimerPreset.standardPresets,
+            selection: settings.selectedMode == .timer ? settings.selectedTimerDuration : nil,
+            tint: .orange
+        ) { duration in
+            coordinator.selectMode(duration == nil ? .indefinitely : .timer, duration: duration)
         }
-        .buttonStyle(.plain)
-    }
-
-    private func presetLabel(_ title: String, selected: Bool, infinity: Bool = false) -> some View {
-        Text(title)
-            .font(.system(size: infinity ? 16 : 11, weight: .medium))
-            .lineLimit(1)
-            .frame(maxWidth: .infinity)
-            .frame(height: 22)
-            .foregroundStyle(selected ? Color.orange : Color.primary)
-            .background(RoundedRectangle(cornerRadius: 5)
-                .fill(selected ? Color.orange.opacity(0.12) : Color.primary.opacity(0.08)))
-            .contentShape(RoundedRectangle(cornerRadius: 5))
     }
 }

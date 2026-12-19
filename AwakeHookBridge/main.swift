@@ -226,25 +226,47 @@ private struct AwakeHookBridge {
         case .opencode: expectedNames = ["opencode", "opencode2"]
         case .antigravity: expectedNames = ["antigravity", "agy"]
         }
+        let shells: Set<String> = ["sh", "bash", "zsh", "fish", "dash", "csh", "tcsh", "ksh"]
+        let runtimeHosts: Set<String> = ["node", "bun", "deno", "electron"]
 
         var pid = getppid()
+        var matched: (pid: Int32, startTime: TimeInterval)?
         for _ in 0..<12 where pid > 1 {
-            if let identity = processIdentity(pid: pid) {
-                let executable = URL(fileURLWithPath: identity.path).lastPathComponent.lowercased()
-                let lowercasedPath = identity.path.lowercased()
-                let arguments = processArguments(pid: pid)?.lowercased() ?? ""
-                let mayBeRuntimeHost = ["node", "bun", "deno", "electron"].contains(executable)
-                if expectedNames.contains(executable)
-                    || expectedNames.contains(where: { lowercasedPath.contains($0) })
-                    || (mayBeRuntimeHost && expectedNames.contains(where: { arguments.contains($0) })) {
-                    return (pid, identity.startTime)
+            guard let identity = processIdentity(pid: pid) else { break }
+            let url = URL(fileURLWithPath: identity.path)
+            let executable = url.lastPathComponent.lowercased()
+            if !shells.contains(executable) {
+                let matchesExecutable = expectedNames.contains(executable)
+                let matchesAppBundle = url.pathComponents.contains { component in
+                    let lower = component.lowercased()
+                    guard lower.hasSuffix(".app") else { return false }
+                    return expectedNames.contains(String(lower.dropLast(4)))
                 }
-                pid = identity.parentPID
-            } else {
-                break
+                let matchesRuntime = runtimeHosts.contains(executable)
+                    && (processArguments(pid: pid).map { argumentsMatchProvider($0, expectedNames: expectedNames) } ?? false)
+                if matchesExecutable || matchesAppBundle || matchesRuntime {
+                    // Keep walking so a short-lived hook runner inside the same
+                    // bundle cannot shadow the long-lived provider process.
+                    matched = (pid, identity.startTime)
+                }
+            }
+            pid = identity.parentPID
+        }
+        return matched
+    }
+
+    private static func argumentsMatchProvider(_ arguments: [String], expectedNames: Set<String>) -> Bool {
+        // Inspect only argv (never envp) on path/identifier token boundaries so
+        // usernames or unrelated paths (e.g. /Users/nagy) do not false-match.
+        for argument in arguments.dropFirst() {
+            let tokens = argument.lowercased().split { ch in
+                ch == "/" || ch == "-" || ch == "_" || ch == "." || ch == ":" || ch == "="
+            }
+            if tokens.contains(where: { expectedNames.contains(String($0)) }) {
+                return true
             }
         }
-        return nil
+        return false
     }
 
     private static func processIdentity(pid: Int32) -> (path: String, parentPID: Int32, startTime: TimeInterval)? {
@@ -258,13 +280,26 @@ private struct AwakeHookBridge {
         return (String(cString: pathBuffer), Int32(info.pbi_ppid), startTime)
     }
 
-    private static func processArguments(pid: Int32) -> String? {
+    private static func processArguments(pid: Int32) -> [String]? {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
         guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
-        var data = [UInt8](repeating: 0, count: size)
-        guard sysctl(&mib, 3, &data, &size, nil, 0) == 0 else { return nil }
-        return String(bytes: data.dropFirst(MemoryLayout<Int32>.size).map { $0 == 0 ? 32 : $0 }, encoding: .utf8)
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
+        let argc = buffer.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) }
+        guard argc > 0 else { return [] }
+        var index = MemoryLayout<Int32>.size
+        // Skip exec_path and NUL padding.
+        while index < size && buffer[index] != 0 { index += 1 }
+        while index < size && buffer[index] == 0 { index += 1 }
+        var arguments: [String] = []
+        while arguments.count < Int(argc) && index < size {
+            let start = index
+            while index < size && buffer[index] != 0 { index += 1 }
+            arguments.append(String(decoding: buffer[start..<index], as: UTF8.self))
+            index += 1
+        }
+        return arguments
     }
 }
 

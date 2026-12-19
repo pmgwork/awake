@@ -63,9 +63,17 @@ final class DownloadMonitorTests: XCTestCase {
         // A plain folder with a partial suffix is not a download.
         try FileManager.default.createDirectory(at: folder.appendingPathComponent("assets.part"),
                                                 withIntermediateDirectories: false)
+        // macOS packages such as .app bundles are never descended into.
+        let appResources = folder.appendingPathComponent("Sample.app/Contents/Resources")
+        try FileManager.default.createDirectory(at: appResources, withIntermediateDirectories: true)
+        try Data().write(to: appResources.appendingPathComponent("ignored.part"))
+        // Safari .download bundles are still detected.
+        let safariBundle = folder.appendingPathComponent("archive.zip.download")
+        try FileManager.default.createDirectory(at: safariBundle, withIntermediateDirectories: true)
+        try Data().write(to: safariBundle.appendingPathComponent("archive.zip"))
 
         // Partial files count only while written, at any depth.
-        XCTAssertEqual(DownloadMonitor.partialDownloadNames(in: folder), ["fresh.crdownload"])
+        XCTAssertEqual(DownloadMonitor.partialDownloadNames(in: folder), ["archive.zip.download", "fresh.crdownload"])
     }
 
     @MainActor

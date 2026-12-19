@@ -5,10 +5,15 @@ import XCTest
 
 final class SettingsWindowControllerTests: XCTestCase {
     @MainActor
-    func testCoolingSettingsHidesPermissionHintBeforeInitialCheck() {
+    func testCoolingSettingsHidesPermissionHintBeforeInitialCheck() async throws {
+        var checkContinuation: CheckedContinuation<Bool, Never>?
         let manager = ClosedDisplayModeManager(
             helperURL: URL(fileURLWithPath: "/does-not-exist"),
-            helperCheck: { false }
+            helperCheck: {
+                await withCheckedContinuation { continuation in
+                    checkContinuation = continuation
+                }
+            }
         )
         let view = LocalizedView {
             CoolingSettingsView(
@@ -17,11 +22,43 @@ final class SettingsWindowControllerTests: XCTestCase {
                 closedDisplayModeManager: manager
             )
         }
-        let hostingView = NSHostingView(rootView: view)
-        hostingView.frame = NSRect(x: 0, y: 0, width: SettingsTab.contentWidth, height: 480)
+        let controller = NSHostingController(rootView: view)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: SettingsTab.contentWidth, height: 480),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentViewController = controller
+        window.orderBack(nil)
+        defer {
+            checkContinuation?.resume(returning: false)
+            window.close()
+        }
+        let hostingView = controller.view
         hostingView.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
 
-        XCTAssertNil(findButton(titled: L10n.string("Open Permissions"), in: hostingView))
+        XCTAssertTrue(allButtons(in: hostingView).isEmpty)
+
+        // Wait for CoolingSettingsView's .task to start the initial check, then resolve it.
+        for _ in 0..<50 where checkContinuation == nil {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        let continuation = try XCTUnwrap(checkContinuation, "Cooling settings did not request a helper check")
+        checkContinuation = nil
+        continuation.resume(returning: false)
+        for _ in 0..<50 where !manager.hasCheckedHelper {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        pumpRunLoop(duration: 0.2)
+        hostingView.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+
+        let buttons = allButtons(in: hostingView)
+        XCTAssertEqual(buttons.count, 1)
+        XCTAssertEqual(buttons.first?.isEnabled, true)
     }
 
     @MainActor
@@ -102,8 +139,12 @@ final class SettingsWindowControllerTests: XCTestCase {
         }
     }
 
-    private func findButton(titled title: String, in view: NSView?) -> NSButton? {
-        findSubview(in: view) { ($0 as NSButton).title == title }
+    private func allButtons(in view: NSView?) -> [NSButton] {
+        guard let view else { return [] }
+        var result: [NSButton] = []
+        if let button = view as? NSButton { result.append(button) }
+        for subview in view.subviews { result.append(contentsOf: allButtons(in: subview)) }
+        return result
     }
 
     private func findSubview<T: NSView>(in view: NSView?, where predicate: (T) -> Bool = { _ in true }) -> T? {

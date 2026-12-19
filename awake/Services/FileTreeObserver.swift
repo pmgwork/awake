@@ -8,12 +8,21 @@ final class FileTreeObserver {
     private var stream: FSEventStreamRef?
     private let onChange: @MainActor () -> Void
 
-    init?(url: URL, onChange: @escaping @MainActor () -> Void) {
+    init?(
+        url: URL,
+        latency: CFTimeInterval = 0.2,
+        noDefer: Bool = true,
+        onChange: @escaping @MainActor () -> Void
+    ) {
         self.onChange = onChange
         var context = FSEventStreamContext(
             version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
             retain: nil, release: nil, copyDescription: nil
         )
+        var flags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagWatchRoot)
+        if noDefer {
+            flags |= FSEventStreamCreateFlags(kFSEventStreamCreateFlagNoDefer)
+        }
         guard let stream = FSEventStreamCreate(
             nil,
             { _, info, _, _, _, _ in
@@ -23,8 +32,8 @@ final class FileTreeObserver {
                 }
             },
             &context, [url.path] as CFArray,
-            FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.2,
-            FSEventStreamCreateFlags(kFSEventStreamCreateFlagWatchRoot | kFSEventStreamCreateFlagNoDefer)
+            FSEventStreamEventId(kFSEventStreamEventIdSinceNow), latency,
+            flags
         ) else { return nil }
         FSEventStreamSetDispatchQueue(stream, .main)
         guard FSEventStreamStart(stream) else {

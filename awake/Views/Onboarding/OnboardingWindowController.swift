@@ -10,7 +10,7 @@ import Combine
 @MainActor
 public final class OnboardingWindowController {
     public static let shared = OnboardingWindowController()
-    static let contentSize = NSSize(width: 600, height: 540)
+    static let contentSize = NSSize(width: 640, height: 570)
 
     private var window: NSWindow?
     private var languageSubscription: AnyCancellable?
@@ -39,14 +39,17 @@ public final class OnboardingWindowController {
             }
         ) }
         let hostingController = NSHostingController(rootView: contentView)
+        hostingController.safeAreaRegions = []
 
         let newWindow = NSWindow(
             contentRect: NSRect(origin: .zero, size: Self.contentSize),
-            styleMask: [.titled, .closable, .miniaturizable],
+            styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         newWindow.title = L10n.string("Welcome to Awake")
+        newWindow.titleVisibility = .hidden
+        newWindow.titlebarAppearsTransparent = true
         newWindow.contentViewController = hostingController
         newWindow.center()
         newWindow.isReleasedWhenClosed = false

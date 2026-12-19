@@ -12,12 +12,13 @@ public nonisolated final class SMCHelper: @unchecked Sendable {
     public static let shared = SMCHelper()
 
     private let helperToolPath = "/Library/PrivilegedHelperTools/pmgwork.awake.smc"
-    static let helperProtocolVersion = "awake-smc-16"
+    static let helperProtocolVersion = "awake-smc-17"
     static let bundledHelperURL = Bundle.main.bundleURL
         .appendingPathComponent("Contents/Helpers/pmgwork.awake.smc", isDirectory: false)
 
     var closedDisplayHelperURL: URL { URL(fileURLWithPath: helperToolPath) }
     private let fanLeaseLock = NSLock()
+    private let fanLeaseStopLock = NSLock()
     private var fanLeaseProcess: Process?
     private let terminationLock = NSLock()
     private var terminationRequested = false
@@ -69,6 +70,21 @@ public nonisolated final class SMCHelper: @unchecked Sendable {
     /// assertion does not race the asynchronous check.
     public func prewarmHelperInstallState() {
         refreshHelperInstallStateInBackground()
+    }
+
+    /// Waits for the initial helper check without pumping the caller's run loop.
+    /// Used by CLI commands that arrive right after a cold launch before the
+    /// startup prewarm has finished.
+    @discardableResult
+    public func ensureHelperInstallStateChecked(timeout: TimeInterval = 2.0) -> Bool {
+        if let cached = cachedInstallState { return cached }
+        let semaphore = DispatchSemaphore(value: 0)
+        installCheckQueue.async { [weak self] in
+            _ = self?.performInstallCheck(usingCache: true)
+            semaphore.signal()
+        }
+        _ = semaphore.wait(timeout: .now() + timeout)
+        return cachedInstallState ?? false
     }
 
     // MARK: - Helper Installation State
@@ -174,47 +190,16 @@ public nonisolated final class SMCHelper: @unchecked Sendable {
         return false
     }
 
-    /// Sets maximum mode through the installed helper, with direct/authorization fallbacks.
-    public func setFanMaximum() -> Bool {
+    func setFanSpeed(_ mode: FanMode) -> Bool {
+        guard mode != .auto else { return false }
+        let command = String(mode.percent)
         if checkHelperInstalled() {
-            return startInstalledFanControlLease(mode: "max")
+            return startInstalledFanControlLease(mode: command)
         }
-
-        if SMCClient.shared.setAllFansMax() {
-            NSLog("[SMCHelper] Direct SMC set max succeeded")
+        if SMCClient.shared.setAllFans(targetFraction: Float(mode.percent) / 100) {
             return true
         }
-
-        NSLog("[SMCHelper] Direct SMC write requires root privileges, attempting elevated execution...")
-        return runPrivilegedFanCommand(mode: "max")
-    }
-
-    public func setFanAggressive() -> Bool {
-        if checkHelperInstalled() {
-            return startInstalledFanControlLease(mode: "aggressive")
-        }
-
-        if SMCClient.shared.setAllFansAggressive() {
-            NSLog("[SMCHelper] Direct SMC set aggressive succeeded")
-            return true
-        }
-
-        NSLog("[SMCHelper] Direct SMC write requires root privileges, attempting privileged helper...")
-        return runPrivilegedFanCommand(mode: "aggressive")
-    }
-
-    public func setFanModerate() -> Bool {
-        if checkHelperInstalled() {
-            return startInstalledFanControlLease(mode: "moderate")
-        }
-
-        if SMCClient.shared.setAllFansModerate() {
-            NSLog("[SMCHelper] Direct SMC set moderate succeeded")
-            return true
-        }
-
-        NSLog("[SMCHelper] Direct SMC write requires root privileges, attempting privileged helper...")
-        return runPrivilegedFanCommand(mode: "moderate")
+        return runPrivilegedFanCommand(mode: command)
     }
 
     /// Restores automatic mode through the installed helper, with direct/authorization fallbacks.
@@ -333,14 +318,9 @@ public nonisolated final class SMCHelper: @unchecked Sendable {
 
         guard waitForReadiness(process, stdout: stdout, timeout: readinessTimeout),
               process.isRunning else {
-            fanLeaseLock.lock()
-            if fanLeaseProcess === process {
-                fanLeaseProcess = nil
-            }
-            fanLeaseLock.unlock()
-            if process.isRunning {
-                process.terminate()
-            }
+            // Wait for the helper to finish rolling back to auto so no
+            // subsequent SMC command can overlap its exit path.
+            _ = stopInstalledFanControlLease()
             NSLog("[SMCHelper] Fan control lease did not become ready")
             return false
         }
@@ -403,19 +383,33 @@ public nonisolated final class SMCHelper: @unchecked Sendable {
         return terminationRequested
     }
 
+    /// Signals an in-flight lease helper to abort without blocking the caller.
+    /// The lease owner still waits for exit before starting any replacement.
+    public func cancelPendingFanControlLease() {
+        fanLeaseLock.lock()
+        let process = fanLeaseProcess
+        fanLeaseLock.unlock()
+        if let process, process.isRunning {
+            process.terminate()
+        }
+    }
+
     @discardableResult
     private func stopInstalledFanControlLease() -> Bool {
+        fanLeaseStopLock.lock()
+        defer { fanLeaseStopLock.unlock() }
         fanLeaseLock.lock()
-        defer { fanLeaseLock.unlock() }
-        return stopInstalledFanControlLeaseLocked()
+        let process = fanLeaseProcess
+        fanLeaseProcess = nil
+        fanLeaseLock.unlock()
+        return stopFanControlLeaseProcess(process)
     }
 
     /// Stops the lease and waits until the helper has actually exited. The old
     /// helper's rollback must never overlap a replacement lease's engagement.
     @discardableResult
-    private func stopInstalledFanControlLeaseLocked() -> Bool {
-        guard let process = fanLeaseProcess else { return true }
-        fanLeaseProcess = nil
+    private func stopFanControlLeaseProcess(_ process: Process?) -> Bool {
+        guard let process else { return true }
         guard process.isRunning else { return true }
 
         process.terminate()

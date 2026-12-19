@@ -92,7 +92,7 @@ awake cooling start --duration 10m
 awake cooling auto awake on
 awake cooling auto render on
 awake cooling speed automatic 75
-awake cooling speed manual 50
+awake cooling speed manual 60
 awake cooling stop
 awake cooling stop --all
 awake cooling status --json
@@ -100,7 +100,7 @@ awake cooling status --json
 
 手動のスリープ防止と手動冷却のモードでは `indefinitely`（無期限）と `timer`（時間指定）を指定できます。`awake mode` と `awake cooling mode` は、値を省略すると現在の状態を表示します。`status --json` の `mode` は選択中の手動モード（`indefinitely`・`timer`）、`cooling.mode` は選択中の手動冷却モードを示します。`timer`・`indefinitely` への切り替えは以前の手動セッションだけを停止し、開始を待ちます。`timer` 選択時は `awake start --mode timer` や `awake cooling start` で保存済みの時間を使います。`awake auto <agent|download|render> <on|off>` と `awake cooling auto <awake|render> <on|off>` は、手動セッションや他の自動条件を保ったまま各自動条件を個別に切り替えます。`cooling stop` は手動冷却だけを停止し、`cooling stop --all` は2つの自動冷却スイッチもOFFにします。時間指定は `timer` を意味し、`indefinitely` との併用は拒否します。
 
-冷却時間はアプリと同じ `5m`・`10m`・`15m`・`30m`、自動／手動の冷却速度は `50`・`75`・`100` パーセントから選べます。冷却の開始、自動冷却の有効化、速度変更にはヘルパーが必要です。CLI はヘルパーのインストールや権限要求を行いません。バッテリー保護、蓋の状態、外部ディスプレイのルールはアプリと共通です。開始が拒否された場合、選択中のモードとタイマーを保持します。`status` の `cooling` には自動または手動が有効であることを示す `armed`、現在のポリシーが冷却を要求していることを示す `active`、コントローラーに適用済みの `fanControl`（`auto` またはパーセント。実測回転数ではありません）が含まれます。ファン制御は非同期なので、結果やエラーは再度 `status` で確認してください。`waitingForActivity` は、自動条件がONでスリープ防止が待機中であることを示します。`manualActive`・`agentMonitoringEnabled`・`downloadMonitoringEnabled`・`renderMonitoringEnabled`・`agentActive`・`downloadActive`・`renderActive` で各操作の状態を確認できます。`automaticEnabled`・`automaticActive`、`renderEnabled`・`renderActive`、`manualArmed`・`manualActive` で自動・レンダリング・手動の状態を個別に確認できます。冷却とスリープ防止は独立して操作できます。
+冷却時間はアプリと同じ `5m`・`10m`・`15m`・`30m`、自動冷却の速度は `50`・`75`・`100`、手動冷却の速度は `40`・`50`・`60`・`75`・`80`・`100` パーセントから選べます。冷却の開始、自動冷却の有効化、速度変更にはヘルパーが必要です。CLI はヘルパーのインストールや権限要求を行いません。バッテリー保護、蓋の状態、外部ディスプレイのルールはアプリと共通です。開始が拒否された場合、選択中のモードとタイマーを保持します。`status` の `cooling` には自動または手動が有効であることを示す `armed`、現在のポリシーが冷却を要求していることを示す `active`、コントローラーに適用済みの `fanControl`（`auto` またはパーセント。実測回転数ではありません）が含まれます。ファン制御は非同期なので、結果やエラーは再度 `status` で確認してください。`waitingForActivity` は、自動条件がONでスリープ防止が待機中であることを示します。`manualActive`・`agentMonitoringEnabled`・`downloadMonitoringEnabled`・`renderMonitoringEnabled`・`agentActive`・`downloadActive`・`renderActive` で各操作の状態を確認できます。`automaticEnabled`・`automaticActive`、`renderEnabled`・`renderActive`、`manualArmed`・`manualActive` で自動・レンダリング・手動の状態を個別に確認できます。冷却とスリープ防止は独立して操作できます。
 
 ## エージェント連携
 
@@ -121,7 +121,7 @@ awake cooling status --json
 
 ## 冷却
 
-自動冷却はスリープ防止に連動し、手動冷却と併用できます。時間を選んでも自動冷却のON/OFFは変わりません。手動冷却中は手動のファン速度を優先し、停止・時間終了後も条件を満たせば自動冷却が続きます。自動冷却は「スリープ防止と連動」スイッチで切り替えます。手動冷却はプリセット（∞／5分／10分／15分／30分）を選び、**冷却を開始**を押します。「設定 → 冷却」で、**自動冷却**（スリープ防止と連動・レンダリング中）と**手動冷却**（無期限・時間を指定）のファン速度を別々に設定できます。新規インストール時は両方100%で、既存のファン速度は両方に引き継ぎます。冷却の停止中・一時停止中は macOS がファンを制御します。
+自動冷却はスリープ防止に連動し、手動冷却と併用できます。時間を選んでも自動冷却のON/OFFは変わりません。手動冷却中は手動のファン速度を優先し、停止・時間終了後も条件を満たせば自動冷却が続きます。自動冷却は「スリープ防止と連動」スイッチで切り替えます。手動冷却は時間（∞／5分／10分／15分／30分）を選び、下のスライダーで **40%・60%・80%・100%** のいずれかをクリックするか、ドラッグして離すと始まります。途中で速度を変えても、タイマーの残り時間は変わりません。**Auto** に戻すと、手動冷却だけが止まります。設定やCLIで50%・75%を選んでいる場合は、手動冷却中にその値も表示されます。「設定 → 冷却」で、**自動冷却**（スリープ防止と連動・レンダリング中）と**手動冷却**（無期限・時間を指定）のファン速度を別々に設定できます。新規インストール時は両方100%で、既存のファン速度は両方に引き継ぎます。冷却の停止中・一時停止中は macOS がファンを制御します。
 
 | モード | 動作 |
 |---|---|
@@ -145,7 +145,7 @@ awake cooling status --json
 - ダウンロードの検出は指定フォルダ内のファイル名（`.download`、`.crdownload`、`.part` など。隠しファイルは対象外）と更新日時のみを参照します。過去 10 分以内に更新されたファイルだけを対象にするため、中断したダウンロードや展開したアーカイブに残ったファイルでスリープが妨げられることはありません。
 - レンダリングの検出は「レンダリング中」がONの間だけ動作し、3秒ごとに実行中のプロセスを確認します。外部には何も送信しません。
   - レンダリング専用のプロセスが動いている間は、すぐに冷却を始め、終了から約10秒後に止めます。対象は `aerender`（Adobe After Effects）、`husk`・`mantra`（Houdini。画面から始めたレンダリングも含む）、`-b` と `-f`／`-a` を付けて起動した Blender です。
-  - Blender は画面から始めたレンダリングを外部に知らせないため、「設定 → 監視」で初めて Blender をONにすると、確認後に `~/Library/Application Support/Blender` の既存の各バージョンの `scripts/startup` に `awake_render_monitor.py` を追加します。連携後に Blender を再起動してください。このスクリプトはレンダリング中だけ `~/Library/Application Support/Awake/render-sessions` に Blender のプロセスIDを名前にしたファイルを作ります。監視をOFFにしても連携は残ります。再インストールと連携解除は Blender の右にある丸囲みの **…** から行い、そのあと Blender を再起動してください。連携解除では Awake が追加したスクリプトだけを削除します。新しいバージョンの Blender をインストールして起動したあとは、再インストールでそのバージョンにもスクリプトを追加できます。
+  - Blender は画面から始めたレンダリングを外部に知らせないため、「設定 → 監視」で初めて Blender をONにすると、確認後に `~/Library/Application Support/Blender` の既存の各バージョンの `scripts/startup` に `awake_render_monitor.py` を追加します。連携後に Blender を再起動してください。このスクリプトはレンダリング中だけ `~/Library/Application Support/Awake/render-sessions` に Blender のプロセスIDを名前にしたファイルを作ります。監視をOFFにしても連携は残ります。再インストールと連携解除は Blender の右にある丸囲みの **…** から行い、そのあと Blender を再起動してください。連携解除では Awake が追加したスクリプトだけを削除します。新しいバージョンの Blender をインストールして起動したあとは、**修復**でそのバージョンにもスクリプトを追加できます。
   - Adobe After Effects の画面から始める書き出しは、「設定 → 監視」で Adobe After Effects をオンにするか、右にある丸囲みの **…** から「連携」を選ぶと監視できます。macOS のオートメーションを許可し、Adobe After Effects で「スクリプトによるファイルへの書き込みとネットワークへのアクセスを許可」を有効にしてください。Awake は起動中の各 AE に監視スクリプトを読み込ませ、レンダーキューの項目の状態を受け取ります。プロジェクトは保存しません。一時停止・中止・エラー・完了から約10秒後に冷却を止めます。監視をOFFにするか「連携解除」を選ぶと通知用ファイルを削除し、レンダリングと一時停止が終わってからコールバックを元に戻します。権限を変更したあとは「再接続」を選んでください。連携設定は Awake の再起動後も残ります。接続時にすでに書き出しが始まっている場合は、AE が応答するまで検出できないことがあります。`aerender` は連携しなくても検出します。
   - Media Encoder を除き、書き出し専用プロセスと Blender・Adobe After Effects のレンダリング通知だけを検出します。プレビューや編集中の処理は対象外で、CPU 負荷による推測は行いません。参照するのは実行ファイル名、Blender の起動引数、連携したアプリのレンダリング通知です。
   - Adobe Media Encoder は、本体と子プロセスの CPU・GPU 負荷で判定します。CPU 1コア相当以上の負荷、または GPU 時間が経過時間の20%以上の状態が約10秒続くと冷却を始め、CPU 0.5コア相当未満かつ GPU 時間が経過時間の10%未満の状態が約30秒続くと止めます。書き出し状態の通知ではないため、読み込みや解析でも反応する場合があります。GPU 情報が取れない環境では CPU だけで判定し、Mac 全体の GPU 負荷は使いません。連携スクリプトや管理者認証は不要です。

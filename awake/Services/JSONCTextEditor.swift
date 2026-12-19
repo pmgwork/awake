@@ -44,8 +44,29 @@ nonisolated struct JSONCTextEditor {
             if let comma = commaAfter(member.valueEnd) {
                 bytes.removeSubrange(member.start...comma)
             } else if index > 0 {
-                // Last member: drop the separator before it instead.
-                bytes.removeSubrange(members[index - 1].valueEnd..<member.valueEnd)
+                // Last member: remove only this member and the preceding comma,
+                // keeping any comments between the previous value and this key.
+                let precedingComma = commaAfter(members[index - 1].valueEnd)
+                var wsStart = member.start
+                while wsStart > 0 && (bytes[wsStart - 1] == 0x20 || bytes[wsStart - 1] == 0x09) {
+                    wsStart -= 1
+                }
+                let removeStart: Int
+                if wsStart > 0 && bytes[wsStart - 1] == 0x0A {
+                    var lineBreak = wsStart - 1
+                    if lineBreak > 0 && bytes[lineBreak - 1] == 0x0D {
+                        lineBreak -= 1
+                    }
+                    removeStart = precedingComma.map { max(lineBreak, $0 + 1) } ?? lineBreak
+                } else if let precedingComma, wsStart > precedingComma {
+                    removeStart = wsStart
+                } else {
+                    removeStart = member.start
+                }
+                bytes.removeSubrange(removeStart..<member.valueEnd)
+                if let precedingComma {
+                    bytes.remove(at: precedingComma)
+                }
             } else {
                 bytes.removeSubrange(member.start..<member.valueEnd)
             }
@@ -82,6 +103,7 @@ nonisolated struct JSONCTextEditor {
             guard index < bytes.count else { return nil }
             switch bytes[index] {
             case UInt8(ascii: "}"):
+                guard skipTrivia(index + 1) == bytes.count else { return nil }
                 return (rootOpen, members)
             case UInt8(ascii: ","):
                 index += 1

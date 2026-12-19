@@ -84,7 +84,7 @@ public final class DownloadMonitor: ObservableObject {
     ) -> [String] {
         guard let enumerator = fileManager.enumerator(
             at: folderURL,
-            includingPropertiesForKeys: [.nameKey, .contentModificationDateKey, .isDirectoryKey],
+            includingPropertiesForKeys: [.nameKey, .contentModificationDateKey, .isDirectoryKey, .isPackageKey],
             options: [.skipsHiddenFiles],
             errorHandler: { _, _ in true }
         ) else { return [] }
@@ -92,9 +92,16 @@ public final class DownloadMonitor: ObservableObject {
         var names: [String] = []
         for case let url as URL in enumerator {
             let lowercasedName = url.lastPathComponent.lowercased()
-            guard partialSuffixes.contains(where: lowercasedName.hasSuffix) else { continue }
             let isBundle = lowercasedName.hasSuffix(".download")
-            let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+            let isPackage = values?.isPackage ?? false
+            // Never walk inside .app, .xcodeproj, or other macOS packages.
+            if isPackage && !isBundle {
+                enumerator.skipDescendants()
+                continue
+            }
+            guard partialSuffixes.contains(where: lowercasedName.hasSuffix) else { continue }
+            let isDirectory = values?.isDirectory ?? false
             // Only Safari writes downloads as folders; other folders with these
             // suffixes (such as `assets.part`) are not downloads.
             if isDirectory && !isBundle { continue }
@@ -157,7 +164,9 @@ public final class DownloadMonitor: ObservableObject {
 
     private func installObserver() {
         observer = nil
-        observer = FileTreeObserver(url: folderURL) { [weak self] in
+        // Coalesce bursty browser chunk writes so large download folders are
+        // not scanned multiple times per second.
+        observer = FileTreeObserver(url: folderURL, latency: 1.0, noDefer: false) { [weak self] in
             self?.reloadNow()
         }
     }

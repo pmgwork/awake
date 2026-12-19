@@ -30,6 +30,7 @@ public final class LowPowerModeManager: NSObject, ObservableObject {
     /// or failed) so the 1 Hz heartbeat does not retry until the next request.
     private var handledRequest = false
     private var isStopping = false
+    private var restorationFailed = false
     private var restoreTask: Task<Void, Never>?
 
     private static let savedStateKey = "pmgwork.awake.lowPowerModeSavedState"
@@ -90,6 +91,7 @@ public final class LowPowerModeManager: NSObject, ObservableObject {
         }
         guard requested, process == nil else { return }
         lastError = nil
+        restorationFailed = false
         // A source that could not be restored still has the user's original
         // setting: hold it again instead of saving the Low Power Mode left
         // behind, so this session restores it when it ends. A source the user
@@ -102,7 +104,7 @@ public final class LowPowerModeManager: NSObject, ObservableObject {
         )
         guard !original.isLowPowerEverywhere else { return }
         saveState(original)
-        launch(arguments: ["hold-lowpower"] + original.helperArguments,
+        launch(arguments: ["hold-lowpower"] + original.holdHelperArguments,
                keepsSavedStateOnFailure: unrestored != nil)
     }
 
@@ -129,11 +131,14 @@ public final class LowPowerModeManager: NSObject, ObservableObject {
                 self.process = nil
                 self.input = nil
                 if process.terminationStatus == 0 {
+                    self.restorationFailed = false
                     self.clearSavedState()
                 } else {
-                    self.lastError = self.requested && !self.isStopping
-                        ? L10n.string("Couldn't turn on Low Power Mode.")
-                        : L10n.string("Couldn't restore the previous Low Power Mode setting.")
+                    let failedToRestore = self.isStopping || !self.requested
+                    self.restorationFailed = failedToRestore
+                    self.lastError = failedToRestore
+                        ? L10n.string("Couldn't restore the previous Low Power Mode setting.")
+                        : L10n.string("Couldn't turn on Low Power Mode.")
                     await self.restoreSavedStateIfNeeded()
                 }
                 // A request made while the previous helper was restoring.
@@ -169,7 +174,8 @@ public final class LowPowerModeManager: NSObject, ObservableObject {
         handledRequest = false
         guard process != nil else {
             // Called on every heartbeat while idle; @Published fires on every assignment.
-            if lastError != nil { lastError = nil }
+            // A failed restoration stays visible until recovery succeeds.
+            if lastError != nil && !restorationFailed { lastError = nil }
             return
         }
         isStopping = true
@@ -217,11 +223,15 @@ public final class LowPowerModeManager: NSObject, ObservableObject {
         guard let saved = savedState(), let current = await readState() else { return }
         guard let restoration = saved.restoration(from: current) else {
             clearSavedState()
+            if restorationFailed && !requested { lastError = nil }
+            restorationFailed = false
             return
         }
         guard await helperCheck() else { return }
         if await runHelper(arguments: ["set-lowpower"] + restoration.helperArguments) {
             clearSavedState()
+            if restorationFailed && !requested { lastError = nil }
+            restorationFailed = false
         } else {
             NSLog("[LowPowerModeManager] Could not restore Low Power Mode; will retry")
         }

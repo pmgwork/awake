@@ -422,4 +422,28 @@ final class AgentSessionStoreTests: XCTestCase {
         )
         XCTAssertTrue(managerWithBundleID.isToolInstalled(.antigravity))
     }
+
+    @MainActor
+    func testOpenCodeNeedsRepairWhenHigherPrecedenceJSONCLacksEntry() throws {
+        let tempHome = directoryURL.appendingPathComponent("opencode-home", isDirectory: true)
+        let configDir = tempHome.appendingPathComponent(".config/opencode", isDirectory: true)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true)
+
+        let pluginDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("Awake/integrations/opencode", isDirectory: true)
+        let jsonConfig = configDir.appendingPathComponent("opencode.json")
+        let jsoncConfig = configDir.appendingPathComponent("opencode.jsonc")
+        let entry = """
+        {"plugin":["\(pluginDir.absoluteString)"]}
+        """
+        try Data(entry.utf8).write(to: jsonConfig)
+        try Data("{\"theme\":\"dark\"}\n".utf8).write(to: jsoncConfig)
+
+        let manager = HookIntegrationManager(
+            homeURL: tempHome,
+            applicationSearchDirectories: [],
+            applicationURLForBundleIdentifier: { _ in nil }
+        )
+        XCTAssertEqual(manager.status(for: .openCode), .needsRepair)
+    }
 }

@@ -10,15 +10,17 @@ struct CoolingSettingsView: View {
         Form {
             Section {
                 Picker(L10n.string("Automatic Cooling"), selection: $settings.automaticCoolingFanMode) {
-                    ForEach(FanMode.allCases.filter { $0 != .auto }) { mode in
+                    ForEach([FanMode.moderate, .aggressive, .maximum]) { mode in
                         Text(mode.displayName).tag(mode)
                     }
                 }
+                .disabled(!canUseHelper)
                 Picker(L10n.string("Manual Cooling"), selection: $settings.manualCoolingFanMode) {
                     ForEach(FanMode.allCases.filter { $0 != .auto }) { mode in
                         Text(mode.displayName).tag(mode)
                     }
                 }
+                .disabled(!canUseHelper)
             } header: {
                 Text(L10n.string("Fans"))
             } footer: {
@@ -31,19 +33,18 @@ struct CoolingSettingsView: View {
                     Text(L10n.string("Automatic applies to While Keep Awake Is On and While Rendering. Manual applies to ∞ and timed cooling."))
                 }
             }
-            .disabled(!canUseHelper)
 
             Section {
                 Toggle(
                     L10n.string("Only When Plugged In"),
                     isOn: $settings.onlyOnACPower
                 )
+                .disabled(!canUseHelper)
             } header: {
                 Text(L10n.string("While Keep Awake Is On"))
             } footer: {
                 Text(L10n.string("Follows Keep Awake in every mode. Runs only with the lid closed."))
             }
-            .disabled(!canUseHelper)
         }
         .formStyle(.grouped)
         .task { await closedDisplayModeManager.refreshHelperState() }

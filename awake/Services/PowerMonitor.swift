@@ -38,7 +38,7 @@ public final class PowerMonitor: ObservableObject {
             return
         }
 
-        let providingSource = IOPSGetProvidingPowerSourceType(blob)?.takeRetainedValue() as String?
+        let providingSource = IOPSGetProvidingPowerSourceType(blob)?.takeUnretainedValue() as String?
         let descriptions = list.compactMap {
             IOPSGetPowerSourceDescription(blob, $0)?.takeUnretainedValue() as? [String: Any]
         }

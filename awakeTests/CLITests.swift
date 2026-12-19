@@ -73,6 +73,11 @@ final class CLITests: XCTestCase {
         let speed = try CLIProtocol.parse(["cooling", "speed", "automatic", "75"])
         XCTAssertEqual(speed.speedTarget, "automatic")
         XCTAssertEqual(speed.speed, 75)
+        for percent in [40, 50, 60, 75, 80, 100] {
+            let request = try CLIProtocol.parse(["cooling", "speed", "manual", String(percent)])
+            XCTAssertEqual(request.speed, percent)
+        }
+        XCTAssertThrowsError(try CLIProtocol.parse(["cooling", "speed", "automatic", "40"]))
     }
 
     func testInvalidOptionsAndCoolingDurations() {
@@ -158,6 +163,21 @@ final class CLITests: XCTestCase {
         XCTAssertEqual(settings.selectedTimerDuration, 2700)
         XCTAssertTrue(settings.downloadMonitoringEnabled)
         XCTAssertTrue(settings.renderKeepAwakeEnabled)
+
+        // mode timer --duration stops a running timer session instead of keeping it running
+        let modeChanged = CLIService.shared.handle(try CLIProtocol.parse(["mode", "timer", "--duration", "15m"]))
+        XCTAssertTrue(modeChanged.success)
+        XCTAssertEqual(modeChanged.manualActive, false)
+        XCTAssertEqual(settings.selectedTimerDuration, 900)
+        XCTAssertNil(modeChanged.timerEndsAt)
+
+        // start --mode indefinitely clears any previous timer end date
+        XCTAssertTrue(CLIService.shared.handle(try CLIProtocol.parse(["start", "--duration", "20m"])).success)
+        let startedIndef = CLIService.shared.handle(try CLIProtocol.parse(["start", "--mode", "indefinitely"]))
+        XCTAssertTrue(startedIndef.success)
+        XCTAssertEqual(startedIndef.manualActive, true)
+        XCTAssertEqual(startedIndef.mode, "indefinitely")
+        XCTAssertNil(startedIndef.timerEndsAt)
 
         // stop ends only manual Keep Awake; stop --all disables automatic switches too
         let stoppedManual = CLIService.shared.handle(try CLIProtocol.parse(["stop"]))

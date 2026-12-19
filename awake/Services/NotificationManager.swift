@@ -61,6 +61,7 @@ public final class NotificationManager: NSObject, ObservableObject, UNUserNotifi
                     } else if granted {
                         post()
                     }
+                    self.refreshAuthorizationStatus()
                 }
             case .denied:
                 break

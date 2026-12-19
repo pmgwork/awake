@@ -17,6 +17,15 @@ final class CoolingSettingsMigrationTests: XCTestCase {
         super.tearDown()
     }
 
+    func testManualSliderPreservesLegacySpeedsOnlyWhenActive() {
+        XCTAssertEqual(FanMode.sliderStops(current: .auto).map(\.percent), [0, 40, 60, 80, 100])
+        for legacy in [FanMode.moderate, .aggressive] {
+            let stops = FanMode.sliderStops(current: legacy)
+            XCTAssertTrue(stops.contains(legacy))
+            XCTAssertEqual(stops.map(\.percent), stops.map(\.percent).sorted())
+        }
+    }
+
     func testLegacyAutomaticSelectionDoesNotEnableOtherCondition() {
         for mode in KeepAwakeModeType.allCases {
             for enabled in [false, true] {

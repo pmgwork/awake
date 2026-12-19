@@ -305,18 +305,6 @@ public nonisolated final class SMCClient: @unchecked Sendable {
         return writeFloat(key: targetKey, value: rpm)
     }
 
-    public func setAllFansMax() -> Bool {
-        setAllFans(targetFraction: 1.0)
-    }
-
-    public func setAllFansAggressive() -> Bool {
-        setAllFans(targetFraction: 0.75)
-    }
-
-    public func setAllFansModerate() -> Bool {
-        setAllFans(targetFraction: 0.5)
-    }
-
     /// Only mode 1 is manual. M3/M4 report 3 while thermalmonitord owns the
     /// fans, which is still system control.
     public func areAnyFansInManualMode() -> Bool {
@@ -327,7 +315,7 @@ public nonisolated final class SMCClient: @unchecked Sendable {
         }
     }
 
-    private func setAllFans(targetFraction: Float) -> Bool {
+    func setAllFans(targetFraction: Float) -> Bool {
         let count = getFanCount()
         var ok = true
         let targetFans = count > 0 ? count : 2

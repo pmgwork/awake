@@ -53,9 +53,11 @@ final class CLIService {
             } else {
                 mode = settings.selectedMode == .timer ? .timer : .indefinitely
             }
-            coordinator.selectMode(mode)
-            if let duration = request.durationSeconds { coordinator.setTimerDuration(duration) }
-            if request.command == "start" {
+            if request.command == "mode" {
+                coordinator.selectMode(mode, duration: request.durationSeconds, stopRunning: true)
+            } else {
+                settings.selectedMode = mode
+                if let duration = request.durationSeconds { settings.selectedTimerDuration = duration }
                 coordinator.startKeepAwake(userInitiated: true)
                 if !coordinator.isManualKeepAwakeActive {
                     return snapshot(error: "Keep Awake could not be started.")
@@ -80,6 +82,7 @@ final class CLIService {
                 return snapshot(error: CLIProtocol.invalidArguments)
             }
         case "cooling.start", "cooling.mode":
+            ensureHelperStateIfNeeded()
             // Keep a failed start from replacing a running cooling session or its settings.
             coordinator.evaluateState()
             let mode: CoolingMode
@@ -93,9 +96,11 @@ final class CLIService {
             if request.command == "cooling.start" && !coordinator.canStartCooling(mode) {
                 return snapshot(error: coolingUnavailableReason())
             }
-            coordinator.selectCoolingMode(mode)
-            if let duration = request.durationSeconds { coordinator.setCoolingDuration(duration) }
-            if request.command == "cooling.start" {
+            if request.command == "cooling.mode" {
+                coordinator.selectCoolingMode(mode, duration: request.durationSeconds, stopRunning: true)
+            } else {
+                settings.coolingMode = mode
+                if let duration = request.durationSeconds { settings.forcedCoolingDuration = duration }
                 coordinator.startCooling()
                 guard settings.coolingArmed else { return snapshot(error: coolingUnavailableReason()) }
             }
@@ -106,6 +111,7 @@ final class CLIService {
                 coordinator.stopManualCooling()
             }
         case "cooling.auto":
+            ensureHelperStateIfNeeded()
             coordinator.evaluateState()
             let enabled = request.enabled == true
             switch request.condition {
@@ -129,18 +135,29 @@ final class CLIService {
                 return snapshot(error: CLIProtocol.invalidArguments)
             }
         case "cooling.speed":
+            ensureHelperStateIfNeeded()
             coordinator.evaluateState()
             guard coordinator.isFanHelperInstalled else {
                 return snapshot(error: "Cooling requires the helper. Install it in Settings → Permissions.")
             }
-            let speed: FanMode = request.speed == 50 ? .moderate : request.speed == 75 ? .aggressive : .maximum
+            guard let speed = FanMode.allCases.first(where: { $0.percent == request.speed }) else {
+                return snapshot(error: CLIProtocol.invalidArguments)
+            }
             if request.speedTarget == "automatic" { settings.automaticCoolingFanMode = speed }
             else { settings.manualCoolingFanMode = speed }
             coordinator.evaluateState()
-        case "status", "cooling.status": break
+        case "status", "cooling.status":
+            ensureHelperStateIfNeeded()
+            coordinator.evaluateState()
         default: return snapshot(error: "Unknown command.")
         }
         return snapshot()
+    }
+
+    private func ensureHelperStateIfNeeded() {
+        if !SMCHelper.shared.hasCheckedHelperInstallState {
+            SMCHelper.shared.ensureHelperInstallStateChecked()
+        }
     }
 
     private func keepAwakeMode(_ name: String) -> KeepAwakeModeType {
@@ -164,15 +181,6 @@ final class CLIService {
         return "Cooling could not start. Check the low-battery cutoff and Settings → Permissions."
     }
 
-    private func speedPercent(_ mode: FanMode) -> Int {
-        switch mode {
-        case .moderate: return 50
-        case .aggressive: return 75
-        case .maximum: return 100
-        case .auto: return 0
-        }
-    }
-
     private func snapshot(error: String? = nil) -> CLIResponse {
         let coordinator = AwakeCoordinator.shared
         let settings = coordinator.settings
@@ -190,9 +198,9 @@ final class CLIService {
                 durationSeconds: Int(settings.forcedCoolingDuration),
                 remainingSeconds: coordinator.forcedCoolingEndDate.map { max(0, Int(ceil($0.timeIntervalSinceNow))) } ?? 0,
                 timerEndsAt: coordinator.forcedCoolingEndDate,
-                automaticSpeed: speedPercent(settings.automaticCoolingFanMode),
-                manualSpeed: speedPercent(settings.manualCoolingFanMode), onlyOnAC: settings.onlyOnACPower,
-                fanControl: coordinator.fanController.activeMode == .auto ? "auto" : "\(speedPercent(coordinator.fanController.activeMode))%",
+                automaticSpeed: settings.automaticCoolingFanMode.percent,
+                manualSpeed: settings.manualCoolingFanMode.percent, onlyOnAC: settings.onlyOnACPower,
+                fanControl: coordinator.fanController.activeMode == .auto ? "auto" : "\(coordinator.fanController.activeMode.percent)%",
                 error: coordinator.fanController.controlError,
                 automaticEnabled: settings.automaticCoolingEnabled,
                 automaticActive: coordinator.isAutomaticCoolingActive,

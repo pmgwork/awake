@@ -440,7 +440,7 @@ static int holdLowPowerMode(const char *key, const char *battery, const char *ac
 
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "version") == 0) {
-        puts("awake-smc-16");
+        puts("awake-smc-17");
         return 0;
     }
     if (argc > 1 && strcmp(argv[1], "hold-clamshell") == 0) {
@@ -460,7 +460,13 @@ int main(int argc, char **argv) {
         return setLowPowerMode(argv[2], argv[3], argv[4]) ? 0 : 9;
     }
     const char *mode = argc > 1 ? argv[1] : "auto";
-    if (strcmp(mode, "max") != 0 && strcmp(mode, "aggressive") != 0 && strcmp(mode, "moderate") != 0 && strcmp(mode, "auto") != 0) return 64;
+    float fraction = 1.0f;
+    if (strcmp(mode, "40") == 0) fraction = 0.40f;
+    else if (strcmp(mode, "50") == 0 || strcmp(mode, "moderate") == 0) fraction = 0.50f;
+    else if (strcmp(mode, "60") == 0) fraction = 0.60f;
+    else if (strcmp(mode, "75") == 0 || strcmp(mode, "aggressive") == 0) fraction = 0.75f;
+    else if (strcmp(mode, "80") == 0) fraction = 0.80f;
+    else if (strcmp(mode, "100") != 0 && strcmp(mode, "max") != 0 && strcmp(mode, "auto") != 0) return 64;
     bool watchParent = argc > 2 && strcmp(argv[2], "watch-parent") == 0;
 
     // Handlers are installed before any hardware write so that a stop
@@ -529,9 +535,6 @@ int main(int argc, char **argv) {
         uint8_t maxBytes[32] = {0};
         uint32_t maxSize = 0;
         bool targetOK = readKey(connection, maxKey, maxBytes, &maxSize);
-        float fraction = 1.0f;
-        if (strcmp(mode, "aggressive") == 0) fraction = 0.75f;
-        else if (strcmp(mode, "moderate") == 0) fraction = 0.5f;
         if (targetOK && fraction < 1.0f) {
             SMCParam maxInfo = {0};
             targetOK = keyInfo(connection, maxKey, &maxInfo);

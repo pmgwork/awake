@@ -427,6 +427,25 @@ public final class HookIntegrationManager: ObservableObject {
             changes.append((key, plugins))
         }
         try writeJSONCChanges(changes, to: configURL, root: root)
+        // Remove stale Awake entries from lower-precedence config files so
+        // migrating (for example opencode.json -> opencode.jsonc) stays clean.
+        for secondaryURL in openCodeConfigurationURLs.dropFirst()
+        where fileManager.fileExists(atPath: secondaryURL.path) {
+            guard let secondaryRoot = try? readJSONObject(at: secondaryURL, allowsJSONC: true) else { continue }
+            var secondaryChanges: [(key: String, value: Any?)] = []
+            for key in ["plugin", "plugins"] {
+                if var plugins = secondaryRoot[key] as? [Any] {
+                    let countBefore = plugins.count
+                    plugins.removeAll { isOwnedOpenCodePlugin($0) }
+                    if plugins.count != countBefore {
+                        secondaryChanges.append((key, plugins.isEmpty ? nil : plugins))
+                    }
+                }
+            }
+            if !secondaryChanges.isEmpty {
+                try? writeJSONCChanges(secondaryChanges, to: secondaryURL, root: secondaryRoot)
+            }
+        }
     }
 
     private func uninstallOpenCodePlugin() throws {
@@ -474,24 +493,32 @@ public final class HookIntegrationManager: ObservableObject {
     }
 
     private func configurationIsValid(for provider: AgentProvider) -> Bool {
-        configurationURLs(for: provider).contains {
-            (try? readJSONObject(at: $0, allowsJSONC: provider == .openCode)) != nil
-        }
+        let activeURL = configurationURL(for: provider)
+        return (try? readJSONObject(at: activeURL, allowsJSONC: provider == .openCode)) != nil
     }
 
     private func entryReferencesCurrentPath(for provider: AgentProvider) -> Bool {
-        let expected = provider == .openCode ? openCodePluginDirectoryURL.path : bridgeDestinationURL.path
-        for url in configurationURLs(for: provider) {
-            guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
-            // Written JSON escapes "/" as "\/", so compare against the unescaped form.
-            let normalized = text.replacingOccurrences(of: "\\/", with: "/")
-            if normalized.contains(expected)
-                || (provider == .openCode && normalized.contains(openCodePluginURL.absoluteString))
-                || (provider == .openCode && normalized.contains(openCodePluginDirectoryURL.absoluteString)) {
-                return true
+        let activeURL = configurationURL(for: provider)
+        if provider == .openCode {
+            guard let root = try? readJSONObject(at: activeURL, allowsJSONC: true) else { return false }
+            let accepted: Set<String> = [
+                openCodePluginDirectoryURL.absoluteString,
+                openCodePluginDirectoryURL.path,
+            ]
+            let pluginEntries = (root["plugin"] as? [Any])?.compactMap { $0 as? String } ?? []
+            guard pluginEntries.contains(where: accepted.contains) else { return false }
+            if let v2Value = root["plugins"] {
+                guard let v2Entries = (v2Value as? [Any])?.compactMap({ $0 as? String }),
+                      v2Entries.contains(where: accepted.contains) else {
+                    return false
+                }
             }
+            return true
         }
-        return false
+        guard let text = try? String(contentsOf: activeURL, encoding: .utf8) else { return false }
+        // Written JSON escapes "/" as "\/", so compare against the unescaped form.
+        let normalized = text.replacingOccurrences(of: "\\/", with: "/")
+        return normalized.contains(bridgeDestinationURL.path)
     }
 
     private var openCodePluginIsValid: Bool {

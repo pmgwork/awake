@@ -92,6 +92,7 @@ esac
                 self.assertEqual(result.stdout, expected)
 
     def test_invalid_versions_fail_before_external_commands(self):
+        self.assertNotEqual(self.run_script("package.sh").returncode, 0)
         for version in ["0.6", "0.6.0-beta.0", "0.6.0-beta.01", "0.6.0-beta.256",
                         "0.6.0-beta.1000", "0.6.0-rc.1", "0.6.0-beta.1;id"]:
             for script in ["release.sh", "package.sh"]:

@@ -19,7 +19,8 @@ nonisolated enum CLIProtocol {
            awake cooling stop [--all]
            awake cooling mode [<mode>] [--duration <duration>]
            awake cooling auto <awake|render> <on|off>
-           awake cooling speed <automatic|manual> <50|75|100>
+           awake cooling speed automatic <50|75|100>
+           awake cooling speed manual <40|50|60|75|80|100>
            awake cooling status [--json]
            awake --help
 
@@ -160,7 +161,7 @@ nonisolated enum CLIProtocol {
             guard request.all == nil, request.mode == nil, request.durationSeconds == nil,
                   request.condition == nil, request.enabled == nil,
                   ["automatic", "manual"].contains(request.speedTarget ?? ""),
-                  [50, 75, 100].contains(request.speed ?? 0) else {
+                  (request.speedTarget == "manual" ? [40, 50, 60, 75, 80, 100] : [50, 75, 100]).contains(request.speed ?? 0) else {
                 throw CLIError(message: invalidArguments)
             }
         default: throw CLIError(message: "Unknown command. See 'awake --help'.")

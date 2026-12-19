@@ -28,7 +28,7 @@ struct MenuBarView: View {
                 )
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.glassProminent)
             .controlSize(.large)
             .tint(.orange)
 
@@ -39,8 +39,6 @@ struct MenuBarView: View {
                     coordinator: coordinator,
                     settings: settings
                 )
-
-                coolingActionButton
 
                 if coordinator.isCoolingBlockedByLowBattery {
                     Text(L10n.string("Automatic cooling is unavailable while the battery is low."))
@@ -145,28 +143,6 @@ struct MenuBarView: View {
             .controlSize(.small)
             .disabled(isUpdatingHelper)
         }
-    }
-
-    @ViewBuilder
-    private var coolingActionButton: some View {
-        Button(action: {
-            coordinator.toggleCooling()
-        }) {
-            Label(coolingActionTitle, systemImage: coolingActionSystemImage)
-            .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.large)
-        .tint(.blue)
-        .disabled(!coordinator.canUseForcedCooling && !settings.coolingArmed)
-    }
-
-    private var coolingActionTitle: String {
-        settings.coolingArmed ? L10n.string("Stop Cooling") : L10n.string("Start Cooling")
-    }
-
-    private var coolingActionSystemImage: String {
-        settings.coolingArmed ? "stop.fill" : "fanblades.fill"
     }
 
     private var primaryActionTitle: String {

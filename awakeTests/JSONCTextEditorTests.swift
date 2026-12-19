@@ -35,7 +35,16 @@ final class JSONCTextEditorTests: XCTestCase {
         let text = "{\n  \"a\": 1, // first\n  \"plugin\": [\"x\"]\n}"
         XCTAssertEqual(
             JSONCTextEditor.applying([("plugin", nil)], to: text),
-            "{\n  \"a\": 1\n}"
+            "{\n  \"a\": 1 // first\n}"
+        )
+        let withPrecedingComment = "{\n  \"a\": 1,\n  // keep this comment\n  \"plugin\": [\"x\"]\n}"
+        XCTAssertEqual(
+            JSONCTextEditor.applying([("plugin", nil)], to: withPrecedingComment),
+            "{\n  \"a\": 1\n  // keep this comment\n}"
+        )
+        XCTAssertEqual(
+            JSONCTextEditor.applying([("plugin", nil)], to: "{\"a\": 1, \"plugin\": [\"x\"]}"),
+            "{\"a\": 1}"
         )
         XCTAssertEqual(
             JSONCTextEditor.applying([("a", nil)], to: text),
@@ -53,5 +62,6 @@ final class JSONCTextEditorTests: XCTestCase {
     func testRejectsNonObjects() {
         XCTAssertNil(JSONCTextEditor.applying([("plugin", ["a"])], to: "[1, 2]"))
         XCTAssertNil(JSONCTextEditor.applying([("plugin", ["a"])], to: "{\"a\": "))
+        XCTAssertNil(JSONCTextEditor.applying([("plugin", ["a"])], to: "{\"a\": 1} trailing"))
     }
 }

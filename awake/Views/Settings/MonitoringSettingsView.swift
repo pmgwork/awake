@@ -278,13 +278,12 @@ struct MonitoringSettingsView: View {
             Toggle(L10n.format("Monitor %@", app.displayName), isOn: Binding(
                 get: {
                     settings.enabledRenderApps.contains(app)
-                        && (app != .blender || blenderStatus == .linked)
-                        && (app != .afterEffects || afterEffects.isLinked)
+                        && app.canMonitor(afterEffectsLinked: afterEffects.isLinked, blenderLinked: blenderStatus.allowsMonitoring)
                 },
                 set: { enabled in
                     if app == .afterEffects && enabled && !afterEffects.isLinked {
                         pendingAEAction = true
-                    } else if app == .blender && enabled && blenderStatus != .linked {
+                    } else if app == .blender && enabled && !blenderStatus.allowsMonitoring {
                         pendingBlenderAction = .install
                     } else if enabled { settings.enabledRenderApps.insert(app) }
                     else { settings.enabledRenderApps.remove(app) }
@@ -295,8 +294,13 @@ struct MonitoringSettingsView: View {
     }
 
     private var blenderIntegrationMenu: some View {
-        actionsMenu {
-            Button(blenderStatus == .unlinked ? L10n.string("Link") : L10n.string("Reinstall")) {
+        let primaryLabel: String = switch blenderStatus {
+        case .unlinked: L10n.string("Link")
+        case .needsRepair: L10n.string("Repair")
+        case .linked: L10n.string("Reinstall")
+        }
+        return actionsMenu {
+            Button(primaryLabel) {
                 pendingBlenderAction = blenderStatus == .unlinked ? .install : .reinstall
             }
             if blenderStatus != .unlinked {

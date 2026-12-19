@@ -207,10 +207,11 @@ public final class ClosedDisplayModeManager: NSObject, ObservableObject {
         stop()
         if let retiringProcess {
             let deadline = Date().addingTimeInterval(3)
-            while retiringProcess.isRunning, Date() < deadline {
+            while process === retiringProcess, Date() < deadline {
                 try? await Task.sleep(for: .milliseconds(25))
             }
-            return !retiringProcess.isRunning && retiringProcess.terminationStatus == 0
+            guard process !== retiringProcess else { return false }
+            if retiringProcess.terminationStatus == 0 && !restorationFailed { return true }
         }
         let hasMarker = FileManager.default.fileExists(atPath: sleepMarkerPath)
         guard restorationFailed || hasMarker else { return true }

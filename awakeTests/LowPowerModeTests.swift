@@ -42,6 +42,14 @@ final class LowPowerModeStateTests: XCTestCase {
             LowPowerModeState(key: "lowpowermode", battery: nil, ac: 0).helperArguments,
             ["lowpowermode", "-", "0"]
         )
+        XCTAssertEqual(
+            LowPowerModeState(key: "lowpowermode", battery: 1, ac: 0).holdHelperArguments,
+            ["lowpowermode", "-", "0"]
+        )
+        XCTAssertEqual(
+            LowPowerModeState(key: "powermode", battery: 0, ac: 2).holdHelperArguments,
+            ["powermode", "0", "2"]
+        )
     }
 
     func testRestorationKeepsChangesTheUserMade() {
@@ -237,5 +245,44 @@ final class LowPowerModeManagerTests: XCTestCase {
 
         manager.update(requested: false)
         try await waitUntil { FileManager.default.fileExists(atPath: stopped.path) }
+    }
+
+    func testFailedRestorationWarningSurvivesIdleUpdatesUntilRecovered() async throws {
+        let script = directory.appendingPathComponent("fail-restore-helper")
+        let recoverable = directory.appendingPathComponent("recoverable")
+        try """
+        #!/bin/sh
+        if [ "$1" = "set-lowpower" ]; then
+            test -e '\(recoverable.path)' && exit 0
+            exit 9
+        fi
+        echo ready
+        read line
+        exit 9
+        """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+
+        var current = LowPowerModeState(key: "lowpowermode", battery: 0, ac: 0)
+        let manager = LowPowerModeManager(
+            helperURL: script,
+            helperCheck: { true },
+            readState: { current },
+            defaults: defaults
+        )
+        manager.update(requested: true)
+        try await waitUntil { self.defaults.data(forKey: "pmgwork.awake.lowPowerModeSavedState") != nil }
+        current = LowPowerModeState(key: "lowpowermode", battery: 1, ac: 1)
+
+        manager.update(requested: false)
+        let warning = L10n.string("Couldn't restore the previous Low Power Mode setting.")
+        try await waitUntil { manager.lastError == warning }
+        try await Task.sleep(for: .milliseconds(100))
+        // Repeated idle heartbeats must not clear an unrecovered restoration warning.
+        manager.update(requested: false)
+        XCTAssertEqual(manager.lastError, warning)
+
+        FileManager.default.createFile(atPath: recoverable.path, contents: nil)
+        await manager.restoreSavedStateIfNeeded()
+        XCTAssertNil(manager.lastError)
     }
 }

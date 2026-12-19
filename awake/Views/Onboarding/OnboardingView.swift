@@ -9,6 +9,7 @@ struct OnboardingView: View {
     @ObservedObject var closedDisplayModeManager: ClosedDisplayModeManager
     var onFinished: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var step: Step = Step.initial
     @State private var pendingProvider: AgentProvider?
 
@@ -30,13 +31,13 @@ struct OnboardingView: View {
             return .welcome
         }
 
-        var symbol: String {
+        var accent: Color {
             switch self {
-            case .welcome: return "cup.and.saucer"
-            case .agents: return "cpu"
-            case .permissions: return "lock.shield"
-            case .preferences: return "gearshape"
-            case .completion: return "checkmark.circle"
+            case .welcome: .orange
+            case .agents: .indigo
+            case .permissions: .blue
+            case .preferences: .teal
+            case .completion: .green
             }
         }
 
@@ -52,7 +53,8 @@ struct OnboardingView: View {
 
         var subtitle: String {
             switch self {
-            case .welcome, .completion: return ""
+            case .welcome: return "Keep your Mac awake for as long as your work takes."
+            case .completion: return "Look for the cup in your menu bar."
             case .agents: return "Awake keeps your Mac awake while a linked agent is working and lets it sleep when the work is done."
             case .permissions: return "Optional. You need this only to keep working with the lid closed or to control the fans."
             case .preferences: return "You can change these later in Settings."
@@ -62,20 +64,23 @@ struct OnboardingView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Group {
+            VStack(spacing: 0) {
+                header
                 switch step {
                 case .welcome: welcomePage
                 case .completion: completionPage
                 default: formPage
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            Divider()
+            .id(step)
+            .transition(.opacity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             footer
         }
         .frame(width: OnboardingWindowController.contentSize.width,
                height: OnboardingWindowController.contentSize.height)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: step)
         .onAppear {
             notificationManager.refreshAuthorizationStatus()
             integrationManager.refreshStatuses()
@@ -111,23 +116,33 @@ struct OnboardingView: View {
 
     private var footer: some View {
         HStack(spacing: 12) {
-            stepIndicator
-
-            Spacer()
-
-            if step != .welcome {
-                Button(L10n.string("Back")) { move(by: -1) }
-            }
             if step != .completion {
                 Button(L10n.string("Set Up Later")) { finish() }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
             }
-            Button(L10n.string(primaryButtonTitle)) {
+            Spacer()
+            if step != .welcome {
+                Button(L10n.string("Back")) { move(by: -1) }
+                    .buttonStyle(.glass)
+            }
+            Button {
                 if step == .completion { finish() } else { move(by: 1) }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(L10n.string(primaryButtonTitle))
+                    if step != .completion { Image(systemName: "arrow.right").accessibilityHidden(true) }
+                }
+                .fontWeight(.semibold)
+                .frame(minWidth: 74)
             }
+            .buttonStyle(.glassProminent)
             .keyboardShortcut(.defaultAction)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .controlSize(.large)
+        .overlay { stepIndicator }
+        .padding(.horizontal, 30)
+        .frame(height: 76)
     }
 
     private var primaryButtonTitle: String {
@@ -141,9 +156,9 @@ struct OnboardingView: View {
     private var stepIndicator: some View {
         HStack(spacing: 6) {
             ForEach(Step.allCases, id: \.self) { item in
-                Circle()
-                    .fill(item == step ? Color.accentColor : Color.secondary.opacity(0.35))
-                    .frame(width: 7, height: 7)
+                Capsule()
+                    .fill(item == step ? Color.accentColor : Color.secondary.opacity(0.28))
+                    .frame(width: item == step ? 19 : 6, height: 6)
             }
         }
         .accessibilityElement()
@@ -152,72 +167,74 @@ struct OnboardingView: View {
 
     // MARK: - Pages
 
-    private var welcomePage: some View {
-        VStack(spacing: 24) {
-            VStack(spacing: 12) {
-                if let appIcon = AppIcon.image(size: 88) {
-                    Image(nsImage: appIcon)
-                        .accessibilityHidden(true)
+    private var header: some View {
+        VStack(spacing: 10) {
+            Group {
+                switch step {
+                case .welcome:
+                    if let icon = AppIcon.image(size: 108) {
+                        Image(nsImage: icon)
+                            .shadow(color: .black.opacity(0.12), radius: 12, y: 8)
+                    }
+                case .completion: menuBarIllustration
+                case .agents: emblem("terminal.fill")
+                case .permissions: emblem("lock.shield.fill")
+                case .preferences: emblem("slider.horizontal.3")
                 }
-                Text(L10n.string("Welcome to Awake"))
-                    .font(.largeTitle)
-                    .fontWeight(.bold)
-                    .accessibilityAddTraits(.isHeader)
-                Text(L10n.string("Awake keeps your Mac awake while AI coding agents work, even with the lid closed. This short guide sets up the essentials."))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
             }
+            .frame(height: step == .welcome ? 108 : 78)
+            .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 14) {
-                feature(symbol: "cpu", title: "While Agent Is Running",
-                        description: "Stay awake while your linked agents are working.")
-                feature(symbol: "timer", title: "For Duration",
-                        description: "Stay awake for a set time, then sleep as usual.")
-                feature(symbol: "arrow.down.circle", title: "While Downloading",
-                        description: "Stay awake until the downloads in a folder finish.")
-                feature(symbol: "fanblades", title: "Cooling",
-                        description: "Run the fans faster while Keep Awake is on with the lid closed, while rendering, or start cooling yourself.")
-            }
-            .frame(maxWidth: 420, alignment: .leading)
+            Text(L10n.string(step.title))
+                .font(.system(size: step == .welcome ? 32 : 26, weight: .bold, design: .rounded))
+                .accessibilityAddTraits(.isHeader)
+            Text(L10n.string(step.subtitle))
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
+                .lineSpacing(2)
+                .frame(maxWidth: 492)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal, 48)
-        .padding(.vertical, 28)
+        .multilineTextAlignment(.center)
+        .padding(.top, step == .welcome ? 38 : 32)
+        .padding(.bottom, step == .agents ? 12 : 24)
+    }
+
+    private func emblem(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 29, weight: .medium))
+            .foregroundStyle(step.accent.gradient)
+            .frame(width: 68, height: 68)
+            .glassEffect(.regular, in: .circle)
+    }
+
+    private var welcomePage: some View {
+        Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+            GridRow {
+                feature("terminal", .indigo, "Agents", "Stay awake while linked coding agents work.")
+                feature("timer", .orange, "For Duration", "Keep your Mac awake for a time you choose.")
+            }
+            GridRow {
+                feature("arrow.down.circle", .teal, "Downloads", "Stay awake until your downloads finish.")
+                feature("fanblades.fill", .blue, "Cooling", "Cool your Mac during renders or set the fan speed yourself.")
+            }
+        }
+        .padding(.horizontal, 36)
     }
 
     private var formPage: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 14) {
-                Image(systemName: step.symbol)
-                    .font(.system(size: 26, weight: .regular))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 34)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(L10n.string(step.title))
-                        .font(.title2)
-                        .fontWeight(.semibold)
-                        .accessibilityAddTraits(.isHeader)
-                    Text(L10n.string(step.subtitle))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+        Form {
+            switch step {
+            case .agents: agentsContent
+            case .permissions: permissionsContent
+            case .preferences: preferencesContent
+            case .welcome, .completion: EmptyView()
             }
-            .padding(.horizontal, 28)
-            .padding(.top, 26)
-            .padding(.bottom, 4)
-
-            Form {
-                switch step {
-                case .agents: agentsContent
-                case .permissions: permissionsContent
-                case .preferences: preferencesContent
-                case .welcome, .completion: EmptyView()
-                }
-            }
-            .formStyle(.grouped)
-            .scrollBounceBehavior(.basedOnSize)
         }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .scrollBounceBehavior(.basedOnSize)
+        .padding(.horizontal, 32)
     }
 
     @ViewBuilder
@@ -287,47 +304,64 @@ struct OnboardingView: View {
         }
     }
 
-    private var completionPage: some View {
-        VStack(spacing: 22) {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 56))
-                .foregroundStyle(.green)
-                .accessibilityHidden(true)
-            Text(L10n.string("You're Ready"))
-                .font(.largeTitle)
-                .fontWeight(.bold)
-                .accessibilityAddTraits(.isHeader)
-
-            VStack(alignment: .leading, spacing: 14) {
-                feature(symbol: "cursorarrow.click", title: "Left-Click the Cup",
-                        description: "Choose a mode and start Keep Awake or Cooling.")
-                feature(symbol: "cursorarrow.click.2", title: "Right-Click the Cup",
-                        description: "Start or stop manual Keep Awake with one click.")
-                feature(symbol: "gearshape", title: "Settings",
-                        description: "Open Settings from the menu at any time. You can reopen this guide from General.")
-            }
-            .frame(maxWidth: 420, alignment: .leading)
+    private var menuBarIllustration: some View {
+        HStack(spacing: 18) {
+            Image("MenuBarCup")
+                .resizable().scaledToFit().frame(width: 23, height: 19)
+                .foregroundStyle(.white)
+                .frame(width: 41, height: 32)
+                .background(.blue.gradient, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(alignment: .bottomTrailing) {
+                    Image(systemName: "cursorarrow")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(.black)
+                        .shadow(color: .white, radius: 1)
+                        .offset(x: 4, y: 12)
+                }
+            Image(systemName: "battery.100percent")
+            Image(systemName: "wifi")
+            Image(systemName: "magnifyingglass")
+            Image(systemName: "switch.2")
         }
-        .padding(.horizontal, 48)
-        .padding(.vertical, 28)
+        .font(.system(size: 16, weight: .medium))
+        .padding(.leading, 8).padding(.trailing, 20).padding(.vertical, 7)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 15))
     }
 
-    private func feature(symbol: String, title: String, description: String) -> some View {
-        Label {
-            VStack(alignment: .leading, spacing: 2) {
+    private var completionPage: some View {
+        VStack(spacing: 10) {
+            feature("cursorarrow.click", .blue, "Left-Click the Cup",
+                    "Start Keep Awake or drag the fan slider to start cooling.")
+            feature("cursorarrow.click.2", .orange, "Right-Click the Cup",
+                    "Start or stop manual Keep Awake with one click.")
+            feature("gearshape", .secondary, "Settings",
+                    "Open Settings from the menu at any time. You can reopen this guide from General.")
+        }
+        .padding(.horizontal, 58)
+    }
+
+    private func feature(_ symbol: String, _ color: Color, _ title: String, _ description: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(color)
+                .frame(width: 36, height: 36)
+                .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 11))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
                 Text(L10n.string(title))
-                    .fontWeight(.semibold)
+                    .font(.system(size: 14, weight: .semibold))
                 Text(L10n.string(description))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.primary.opacity(0.8))
+                    .lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
-        } icon: {
-            Image(systemName: symbol)
-                .font(.title2)
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 32)
         }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, minHeight: step == .welcome ? 102 : 78, alignment: .leading)
+        .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 18))
+        .accessibilityElement(children: .combine)
     }
 
     private func providerRow(_ provider: AgentProvider) -> some View {

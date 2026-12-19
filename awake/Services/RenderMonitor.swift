@@ -45,16 +45,14 @@ public final class RenderMonitor: ObservableObject {
     }
 
     public func updateEnabledApps(_ apps: Set<RenderApp>) {
-        // A saved preference alone must not start monitoring before the
-        // user has linked Blender. Versions that are still linked keep it
-        // while a newly added version needs repair.
-        let apps = BlenderRenderIntegration.status().allowsMonitoring ? apps : apps.subtracting([.blender])
         guard enabledApps != apps else { return }
         enabledApps = apps
         generation += 1
         AfterEffectsRenderIntegration.shared.setEnabled(timer != nil && apps.contains(.afterEffects))
-        previousAMELoad = nil
-        ameDetector = AMELoadDetector()
+        if !apps.contains(.mediaEncoder) {
+            previousAMELoad = nil
+            ameDetector = AMELoadDetector()
+        }
         detectors = detectors.filter { apps.contains($0.key) }
         let rendering = renderingApps.intersection(apps)
         if renderingApps != rendering { renderingApps = rendering }
@@ -76,34 +74,43 @@ public final class RenderMonitor: ObservableObject {
         AfterEffectsRenderIntegration.shared.refresh()
         let aeRendering = enabledApps.contains(.afterEffects) && AfterEffectsRenderIntegration.shared.hasActiveRender
         let generation = self.generation
-        let includeAME = enabledApps.contains(.mediaEncoder)
+        let selected = enabledApps
+        let aeLinked = AfterEffectsRenderIntegration.shared.isLinked
         queue.async {
-            let sample = RenderProcessSampler.sample(includeAME: includeAME)
+            let monitored = selected.filter {
+                $0.canMonitor(afterEffectsLinked: aeLinked, blenderLinked: BlenderRenderIntegration.status().allowsMonitoring)
+            }
+            let sample = RenderProcessSampler.sample(apps: monitored)
             Task { @MainActor in
                 let monitor = RenderMonitor.shared
                 guard monitor.generation == generation else { return }
-                var rendering: Set<RenderApp> = []
-                for app in RenderApp.allCases where monitor.enabledApps.contains(app) {
-                    var detector = monitor.detectors[app] ?? RenderActivityDetector()
-                    if detector.update(signaled: sample.signaledApps.contains(app) || (app == .afterEffects && aeRendering),
-                                       now: sample.date) {
-                        rendering.insert(app)
-                    }
-                    monitor.detectors[app] = detector
-                }
-                if monitor.enabledApps.contains(.mediaEncoder), let ame = sample.ameLoad {
-                    if ame.isRunning, let previous = monitor.previousAMELoad, let load = ame.load(since: previous) {
-                        if monitor.ameDetector.update(cpu: load.cpu, gpu: load.gpu, now: ame.uptime) {
-                            rendering.insert(.mediaEncoder)
-                        }
-                    } else {
-                        monitor.ameDetector = AMELoadDetector()
-                    }
-                    monitor.previousAMELoad = ame
-                }
-                if monitor.renderingApps != rendering { monitor.renderingApps = rendering }
+                monitor.consume(sample, monitored: monitored, aeRendering: aeRendering)
             }
         }
+    }
+
+    func consume(_ sample: RenderProcessSampler.Sample, monitored: Set<RenderApp>, aeRendering: Bool) {
+        var rendering: Set<RenderApp> = []
+        detectors = detectors.filter { monitored.contains($0.key) }
+        for app in monitored {
+            var detector = detectors[app] ?? RenderActivityDetector()
+            if detector.update(signaled: sample.signaledApps.contains(app) || (app == .afterEffects && aeRendering),
+                               now: sample.date) {
+                rendering.insert(app)
+            }
+            detectors[app] = detector
+        }
+        if monitored.contains(.mediaEncoder), let ame = sample.ameLoad {
+            if ame.isRunning, let previous = previousAMELoad, let load = ame.load(since: previous) {
+                if ameDetector.update(cpu: load.cpu, gpu: load.gpu, now: ame.uptime) {
+                    rendering.insert(.mediaEncoder)
+                }
+            } else {
+                ameDetector = AMELoadDetector()
+            }
+            previousAMELoad = ame
+        }
+        if renderingApps != rendering { renderingApps = rendering }
     }
 }
 
@@ -123,6 +130,14 @@ public enum RenderApp: String, CaseIterable, Identifiable, Sendable {
     case blender, afterEffects, mediaEncoder, houdini
 
     public var id: String { rawValue }
+
+    nonisolated func canMonitor(afterEffectsLinked: Bool, blenderLinked: @autoclosure () -> Bool) -> Bool {
+        switch self {
+        case .afterEffects: return afterEffectsLinked
+        case .blender: return blenderLinked()
+        case .houdini, .mediaEncoder: return true
+        }
+    }
 
     /// Product names, which are not translated.
     public var displayName: String {
@@ -169,18 +184,27 @@ nonisolated enum RenderProcessSampler {
             && blenderArguments.contains(where: blenderRenderOptions.contains)
     }
 
-    static func sample(now: Date = Date(), includeAME: Bool = false) -> Sample {
+    static func sample(
+        now: Date = Date(),
+        apps: Set<RenderApp>
+    ) -> Sample {
+        let includeAME = apps.contains(.mediaEncoder)
         var signaled: Set<RenderApp> = []
-        if BlenderRenderIntegration.hasActiveRender(isBlender: { pid in
-            executablePath(of: pid).map { ($0 as NSString).lastPathComponent.lowercased() == "blender" } ?? false
-        }) {
+        if apps.contains(.blender),
+           BlenderRenderIntegration.hasActiveRender(isBlender: { pid in
+               executablePath(of: pid).map { ($0 as NSString).lastPathComponent.lowercased() == "blender" } ?? false
+           }) {
             signaled.insert(.blender)
         }
         var ameRoots: Set<pid_t> = []
         for pid in allProcessIDs() {
             guard let path = executablePath(of: pid) else { continue }
             if includeAME && AMELoadSampler.isMediaEncoder(executablePath: path) { ameRoots.insert(pid) }
-            if let app = match(executablePath: path, arguments: { arguments(of: pid) }) { signaled.insert(app) }
+            if let app = match(executablePath: path, arguments: {
+                apps.contains(.blender) ? arguments(of: pid) : nil
+            }), apps.contains(app) {
+                signaled.insert(app)
+            }
         }
         return Sample(date: now, signaledApps: signaled, ameLoad: includeAME ? AMELoadSampler.sample(roots: ameRoots) : nil)
     }
