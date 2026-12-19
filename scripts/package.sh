@@ -119,8 +119,19 @@ DMG_STAGE="$DIST_DIR/dmg"
 DMG_RW="$DIST_DIR/Awake-$VERSION-rw.sparsebundle"
 DMG_MOUNT_DIR="$DIST_DIR/dmg-mount/AwakeDMGBuild"
 
+eject_dmg() {
+  # Launch Services can briefly hold the volume after Finder closes it.
+  for delay in 1 2 3; do
+    diskutil eject "$DMG_MOUNT_DIR" >/dev/null 2>&1 && return 0
+    sleep "$delay"
+  done
+  diskutil eject "$DMG_MOUNT_DIR" >/dev/null
+}
+
 cleanup_dmg() {
-  diskutil eject "$DMG_MOUNT_DIR" >/dev/null 2>&1 || true
+  if mount | grep -Fq " on $DMG_MOUNT_DIR ("; then
+    eject_dmg || return 1
+  fi
   rm -rf "$DMG_STAGE" "$DMG_RW" "$DIST_DIR/dmg-mount"
 }
 
@@ -165,7 +176,7 @@ APPLESCRIPT
     echo "warning: could not apply the Finder layout (no GUI session?); creating a plain DMG" >&2
   fi
 
-  diskutil eject "$DMG_MOUNT_DIR" >/dev/null
+  eject_dmg
   diskutil image create from "$DMG_RW" "$DIST_DIR/$DMG_NAME" --format UDZO >/dev/null
   cleanup_dmg
   trap - EXIT
