@@ -32,6 +32,12 @@ struct MenuBarView: View {
             .controlSize(.large)
             .tint(.orange)
 
+            ProtectionWarnings(
+                sleep: coordinator.sleepManager,
+                lid: coordinator.closedDisplayModeManager,
+                lowPower: coordinator.lowPowerModeManager
+            )
+
             if coordinator.isFanHelperInstalled && !coordinator.isRemovingHardwareAuthorization {
                 Divider()
 
@@ -153,6 +159,21 @@ struct MenuBarView: View {
         coordinator.isManualKeepAwakeActive ? "stop.fill" : "play.fill"
     }
 
+}
+
+private struct ProtectionWarnings: View {
+    @ObservedObject var sleep: SleepManager
+    @ObservedObject var lid: ClosedDisplayModeManager
+    @ObservedObject var lowPower: LowPowerModeManager
+
+    var body: some View {
+        ForEach([sleep.lastError, lid.lastError, lowPower.lastError].compactMap { $0 }, id: \.self) { error in
+            Label(error, systemImage: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
 }
 
 private struct DownloadStatusView: View {

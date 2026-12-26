@@ -36,10 +36,19 @@ def release_version(release):
 
 def release_items(release, appcast, repository):
     version = release_version(release)
+    if version is None:
+        raise ValueError(f"Invalid release tag: {release['tag_name']}")
+    archive = f"Awake-{release['tag_name'][1:]}.zip"
+    matches = [asset for asset in release["assets"] if asset["name"] == archive]
+    if len(matches) != 1 or matches[0].get("state", "uploaded") != "uploaded":
+        raise ValueError(f"Missing or incomplete archive: {archive}")
+    size = matches[0].get("size")
+    if type(size) is not int or size <= 0:
+        raise ValueError(f"Invalid archive size: {archive}")
     root = ET.fromstring(appcast)
     items = []
-    expected_url = (f"https://github.com/{repository}/releases/download/"
-                    f"{release['tag_name']}/Awake-{release['tag_name'][1:]}.zip")
+    base = f"https://github.com/{repository}"
+    download_path = f"/releases/download/{release['tag_name']}/{archive}"
     for item in root.findall("./channel/item"):
         enclosure = item.find("enclosure")
         if enclosure is None:
@@ -49,10 +58,11 @@ def release_items(release, appcast, repository):
             continue
         if not enclosure.get(sparkle("edSignature")):
             raise ValueError(f"Unsigned enclosure: {release['tag_name']}")
-        if enclosure.get("url", "").lower() != expected_url.lower():
+        url = enclosure.get("url", "")
+        if url[:len(base)].lower() != base.lower() or url[len(base):] != download_path:
             raise ValueError(f"Unexpected archive URL: {release['tag_name']}")
-        if int(enclosure.get("length", "0")) <= 0:
-            raise ValueError(f"Invalid archive length: {release['tag_name']}")
+        if int(enclosure.get("length", "0")) != size:
+            raise ValueError(f"Archive length does not match {archive} ({size} bytes)")
         if item.find(sparkle("channel")) is not None:
             raise ValueError(f"Unexpected Sparkle channel: {release['tag_name']}")
         # Preserve the signed enclosure and all OS requirements / release notes.
@@ -104,7 +114,8 @@ def main():
     parser.add_argument("--repository", required=True)
     parser.add_argument("--output", type=Path, default=Path("dist/update-feeds"))
     parser.add_argument("--check-appcast", type=Path,
-                        help="only check that this appcast has a signed update for --tag")
+                        help="check the signed update against the ZIP beside this appcast or --release-json")
+    parser.add_argument("--release-json", type=Path, help="check the assets attached to this draft release")
     parser.add_argument("--tag", help="release tag for --check-appcast, such as v0.6.0-beta.1")
     args = parser.parse_args()
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repository):
@@ -115,6 +126,18 @@ def main():
         # The same check that feed generation applies after publishing.
         release = {"tag_name": args.tag, "prerelease": "-beta." in args.tag}
         try:
+            if not release_version(release):
+                raise ValueError(f"Invalid release tag: {args.tag}")
+            if args.release_json:
+                draft = json.loads(args.release_json.read_text())
+                if draft.get("tag_name") != args.tag or not draft.get("draft"):
+                    raise ValueError(f"Expected draft release {args.tag}")
+                release["assets"] = draft.get("assets", [])
+                if not any(a["name"] == "appcast.xml" for a in release["assets"]):
+                    raise ValueError(f"Missing appcast.xml for {args.tag}")
+            else:
+                archive = args.check_appcast.with_name(f"Awake-{args.tag[1:]}.zip")
+                release["assets"] = [{"name": archive.name, "size": archive.stat().st_size}]
             release_items(release, args.check_appcast.read_bytes(), args.repository)
         except (OSError, ValueError, ET.ParseError) as error:
             print(f"error: {error}", file=sys.stderr)

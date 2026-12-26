@@ -285,19 +285,21 @@ private final class SettingsPaneHostingController: NSHostingController<AnyView> 
         }
         observedDocumentView = documentView
         documentView.postsFrameChangedNotifications = true
+        let reportHeight: @MainActor @Sendable () -> Void = { [weak self] in
+            self?.reportCurrentHeightIfNeeded()
+        }
         documentFrameObserver = NotificationCenter.default.addObserver(
             forName: NSView.frameDidChangeNotification,
             object: documentView,
             queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.reportCurrentHeightIfNeeded()
-            }
+        ) { _ in
+            Task { @MainActor in reportHeight() }
         }
     }
 
     func measureHeight() -> CGFloat {
-        view.layoutSubtreeIfNeeded()
+        // Called from layout as well as tab switches. Forcing another
+        // layout pass here re-enters AppKit's current pass.
         let fittingHeight = ceil(view.fittingSize.height)
         if fittingHeight > 0 {
             return fittingHeight

@@ -50,7 +50,7 @@ Awake 只在菜单栏运行（不会显示在 Dock 中）。
 - 设置
   - **一般** — 语言（跟随系统、英语或日语）、登录时启动、通知、更新
   - **防止睡眠** — 保持屏幕常亮、合盖运行、合盖低电量模式、电池停止阈值
-  - **监视** — 开启或关闭各代理或渲染应用（开启未链接的代理、Blender 或 After Effects 时会进行链接），以及选择下载文件夹
+  - **监视**可分别开启或关闭各代理和渲染应用的监视，还可选择下载文件夹。开启未链接的代理或 Blender 时会提示确认链接。对于 After Effects，也可以选择仅监视 `aerender`。
   - **散热** — 自动与手动散热各自的风扇速度、自动散热的「仅在接通电源时」选项
   - **权限** — 安装、更新或删除共享辅助工具
 
@@ -114,8 +114,8 @@ Awake 会把内置的 `AwakeHookBridge` 命令（安装在 `~/Library/Applicatio
 | OpenCode | `~/.config/opencode/opencode.json`（或 `opencode.jsonc`），以及 `~/Library/Application Support/Awake/integrations/opencode` 中的插件 |
 
 - 只添加或删除 Awake 自己的条目（带有 `--owner pmgwork.awake`）。
-- 首次修改前，会在原文件旁生成 `<文件名>.awake-backup` 备份。
-- 要解除链接，请在「设置 → 监视」中点按该代理右侧圆圈内的 **…**，然后选择**解除链接**，只会删除 Awake 的条目。同一菜单中还有**测试**和**重新安装**。
+- 首次修改配置文件前，Awake 会在同一目录下创建 `<文件名>.awake-backup` 备份。如果配置文件是符号链接，Awake 会保留链接并更新目标文件。
+- 在「设置 → 监视」中点击代理右侧圆圈内的 **…** 并选择**解除链接**，Awake 只会删除自己的条目并停止监视该代理。其他代理和手动定时器不受影响。同一菜单还提供**重新安装**和**测试**。测试会检查必需的 Hook 或插件配置，并确认能否收到事件。如果显示「需要修复」，请选择「修复」。
 - 监视使用文件系统变更通知和会话缓存，降低空闲时的 CPU 占用。暂停或关闭监视后会停止监听。
 - 会话事件以 JSON 形式保存在 `~/Library/Application Support/Awake/agent-sessions/v1`（权限 0700）。会话结束后保留每个会话的最新事件，以阻止延迟的旧事件使会话重新变为活动状态，并在新一轮开始时覆盖。
 
@@ -131,9 +131,9 @@ Awake 会把内置的 `AwakeHookBridge` 命令（安装在 `~/Library/Applicatio
 | 渲染时 | 支持的应用渲染时散热，无论是否合盖（见下文）。运行时菜单会显示正在渲染的应用。可在「设置 → 监视」中分别开启或关闭各应用。使用自动散热的风扇速度，达到电池停止阈值时停止（默认关闭） |
 
 - 在「设置 → 权限」中查看权限状态，并安装或更新。合盖运行与风扇控制共用同一个管理员权限辅助工具。该工具随 Awake 一起提供，安装时无需 Xcode 或 Command Line Tools。
-- 首次启用时会请求一次管理员密码，安装辅助工具 `/Library/PrivilegedHelperTools/pmgwork.awake.smc`（`root:admin`，setuid root）。
-- 该辅助工具持有风扇租约并监视 Awake 进程；如果 Awake 退出或崩溃，会自动把风扇恢复为自动控制。
-- 开启「合盖运行」时，辅助工具会在合盖期间打开 macOS 的电源设置 `disablesleep`，这样拔下电源适配器或外接显示器也不会让 Mac 睡眠。打开盖子或防止睡眠结束后，Awake 会将其关闭；如果辅助工具未能关闭，会在下次启动时关闭。如果合盖期间无法打开该设置，Awake 会显示警告，方便你在拔线前发现。
+- 安装或更新辅助工具 `/Library/PrivilegedHelperTools/pmgwork.awake.smc`（`root:admin`，setuid root）需要管理员授权。命令行和自动散热不会安装辅助工具，也不会要求输入管理员密码。
+- 辅助工具会监视 Awake 进程，并在 Awake 退出或崩溃时将风扇切回自动控制。如果无法确认已恢复自动控制，辅助工具会保留原目标转速并报告错误。
+- 开启「合盖运行」后，辅助工具会在合盖期间打开 macOS 的 `disablesleep` 设置，防止拔下电源适配器或外接显示器后 Mac 进入睡眠。打开盖子或停止防止睡眠后，Awake 会关闭由它开启的设置。如果无法确认合盖保护是否生效，菜单会显示警告，也可在命令行中查看 `sleepPreventionHealth`。如果无法恢复正常睡眠或低电量模式设置，Awake 会在下次启动时重试，并保留警告直到恢复成功。
 - 电池电量达到停止阈值时自动散热也会停止，并发送通知。在电量恢复或接上电源适配器之前无法恢复。「不限时」和「指定时长」的散热由你手动开始，因此会继续运行。「不限时」和「指定时长」的散热不会在重新启动后保留。
 - 「防止睡眠期间」选项：「仅在连接电源时」。自动散热仅在合盖时运行，包括代理结束后保持唤醒的时间；防止睡眠停止时散热也停止。保留以前自动散热模式及暂停状态。
 - 合盖并连接外接显示器时，自动散热会将风扇控制交给 macOS，而手动散热会继续运行。此状态下 Awake 也不会启用低电量模式。退出此状态后，如果仍在防止睡眠，自动散热会恢复。
@@ -141,12 +141,12 @@ Awake 会把内置的 `AwakeHookBridge` 命令（安装在 `~/Library/Applicatio
 
 ## 隐私
 
-- 代理检测只使用 `~/Library/Application Support/Awake` 下的本地 Hook 事件，不轮询进程，也不扫描你的项目或文档文件。
+- Awake 通过 `~/Library/Application Support/Awake` 下的本地 Hook 事件检测代理活动。监视 Antigravity 时，如果未收到结束事件，Awake 会读取会话记录末尾最多 64 KiB 的内容来判断是否已结束。不会读取已停用监视的代理的会话记录。代理监视不会轮询进程列表，也不会扫描项目或文档文件。
 - 下载检测只查看所选文件夹中的文件名（`.download`、`.crdownload`、`.part` 等，跳过隐藏文件）和修改时间。此类文件仅在最近 10 分钟内有更新时才计入，因此中断的下载和解压后残留的文件不会阻止 Mac 睡眠。
 - 渲染检测仅在「渲染时」开启时运行，每 3 秒检查一次正在运行的进程，不会向外发送任何内容。
   - 渲染专用进程运行时立即开始散热，退出约 10 秒后停止：`aerender`（Adobe After Effects）、`husk` 和 `mantra`（Houdini，包括从窗口启动的渲染），以及带 `-b` 和 `-f`／`-a` 启动的 Blender。
   - Blender 不会向外部报告从窗口启动的渲染。在「设置 → 监视」中首次开启 Blender 时，Awake 会先请求确认，再将 `awake_render_monitor.py` 添加到 `~/Library/Application Support/Blender` 下各个现有版本的 `scripts/startup` 中。链接后请重启 Blender。渲染期间，该脚本会在 `~/Library/Application Support/Awake/render-sessions` 中创建以 Blender 进程 ID 命名的文件。关闭监视会保留链接。点按 Blender 右侧圆圈内的 **…** 可重新安装或解除链接，之后请重启 Blender。解除链接只会删除 Awake 创建的脚本。安装并启动新版 Blender 后，可通过**修复**为该版本添加脚本。
-  - 对于从 Adobe After Effects 窗口启动的渲染，可在「设置 → 监视」中开启 Adobe After Effects，或点击右侧圆圈内的 **…** 选择**链接**。允许 macOS 自动化访问，并在 Adobe After Effects 中启用 **Allow Scripts to Write Files and Access Network**。Awake 为每个运行中的 AE 实例加载仅在当前会话中使用的脚本，根据渲染队列项目状态控制散热，不保存项目。暂停、停止、错误或完成后，散热会在约 10 秒后停止。关闭监视或选择**解除链接**会删除会话文件；回调会等到 AE 不再渲染或暂停后恢复。修改权限后可选择**重新连接**。Awake 重启后会保留关联设置。如果连接时渲染已经开始，可能要等 AE 恢复响应后才能检测。`aerender` 无需关联也可检测。
+  - 开启 Adobe After Effects 监视后，无需链接即可检测 `aerender`。如需同时监视从应用窗口启动的渲染，请在开启监视时的确认对话框中选择**链接**，或在「设置 → 监视」中点击 Adobe After Effects 右侧圆圈内的 **…** 并选择**链接**。允许 macOS 自动化访问，并在 Adobe After Effects 中启用 **Allow Scripts to Write Files and Access Network**。Awake 为每个运行中的 AE 实例加载仅在当前会话中使用的脚本，根据渲染队列项目状态控制散热，不保存项目。暂停、停止、错误或完成后，散热会在约 10 秒后停止。关闭监视或选择**解除链接**会删除会话文件。回调会等到 AE 不再渲染或暂停后恢复。修改权限后可选择**重新连接**。Awake 重启后会保留关联设置。如果连接时渲染已经开始，可能要等 AE 恢复响应后才能检测。
   - 除 Media Encoder 外，只检测渲染专用进程和 Blender／Adobe After Effects 的渲染通知，不包括预览和编辑过程，也不根据 CPU 负载推测状态。Awake 读取可执行文件名、Blender 的启动参数及已关联应用的渲染通知。
   - Adobe Media Encoder 根据自身进程及子进程的持续 CPU 或 GPU 负载判断。CPU 达到一个核心的负载或 GPU 时间达到20%并持续约10秒后开始散热；CPU 低于半个核心且 GPU 时间低于10%并持续约30秒后停止。此方式根据负载推测，因此导入或分析也可能触发。无法取得 GPU 数据时仅使用 CPU，不使用整台 Mac 的 GPU 负载。不需要链接脚本或管理员授权。
 - 没有分析、遥测或账号。网络请求仅限于读取 `raw.githubusercontent.com` 上的更新源，以及在你同意更新后从 GitHub Releases 下载更新。不会发送匿名系统分析数据。

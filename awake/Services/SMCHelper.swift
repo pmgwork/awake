@@ -12,7 +12,7 @@ public nonisolated final class SMCHelper: @unchecked Sendable {
     public static let shared = SMCHelper()
 
     private let helperToolPath = "/Library/PrivilegedHelperTools/pmgwork.awake.smc"
-    static let helperProtocolVersion = "awake-smc-17"
+    static let helperProtocolVersion = "awake-smc-18"
     static let bundledHelperURL = Bundle.main.bundleURL
         .appendingPathComponent("Contents/Helpers/pmgwork.awake.smc", isDirectory: false)
 
@@ -72,19 +72,23 @@ public nonisolated final class SMCHelper: @unchecked Sendable {
         refreshHelperInstallStateInBackground()
     }
 
-    /// Waits for the initial helper check without pumping the caller's run loop.
-    /// Used by CLI commands that arrive right after a cold launch before the
-    /// startup prewarm has finished.
+    /// Waits for a current check without pumping the caller's run loop.
+    /// An expired result can keep an existing session visible while the UI
+    /// refreshes, but cannot authorize a new cooling request.
     @discardableResult
     public func ensureHelperInstallStateChecked(timeout: TimeInterval = 2.0) -> Bool {
-        if let cached = cachedInstallState { return cached }
-        let semaphore = DispatchSemaphore(value: 0)
-        installCheckQueue.async { [weak self] in
-            _ = self?.performInstallCheck(usingCache: true)
-            semaphore.signal()
+        if let cached = freshCachedInstallState {
+            // Removal can happen before the cached version check expires.
+            if !cached || FileManager.default.isExecutableFile(atPath: helperToolPath) { return cached }
+            storeInstallState(false)
+            return false
         }
-        _ = semaphore.wait(timeout: .now() + timeout)
-        return cachedInstallState ?? false
+        let check = DispatchWorkItem(qos: .userInitiated, flags: .enforceQoS) { [weak self] in
+            _ = self?.performInstallCheck(usingCache: true)
+        }
+        installCheckQueue.async(execute: check)
+        _ = check.wait(timeout: .now() + timeout)
+        return freshCachedInstallState ?? false
     }
 
     // MARK: - Helper Installation State
@@ -99,7 +103,7 @@ public nonisolated final class SMCHelper: @unchecked Sendable {
         installStateLock.lock()
         defer { installStateLock.unlock() }
         guard let cachedInstallCheck,
-              Date().timeIntervalSince(cachedInstallCheck.date) < installCheckTTL else {
+              (0..<installCheckTTL).contains(Date().timeIntervalSince(cachedInstallCheck.date)) else {
             return nil
         }
         return cachedInstallCheck.installed
@@ -134,7 +138,9 @@ public nonisolated final class SMCHelper: @unchecked Sendable {
         // A version check that times out under load says nothing about the
         // helper. Keep the last known state instead of hiding fan control and
         // dropping a running cooling mode.
-        let installed = readInstalledHelperVersion() ?? cachedInstallState ?? false
+        guard let installed = readInstalledHelperVersion() else {
+            return cachedInstallState ?? false
+        }
         storeInstallState(installed)
         return installed
     }
@@ -191,20 +197,15 @@ public nonisolated final class SMCHelper: @unchecked Sendable {
     }
 
     func setFanSpeed(_ mode: FanMode) -> Bool {
-        guard mode != .auto else { return false }
-        let command = String(mode.percent)
-        if checkHelperInstalled() {
-            return startInstalledFanControlLease(mode: command)
-        }
-        if SMCClient.shared.setAllFans(targetFraction: Float(mode.percent) / 100) {
-            return true
-        }
-        return runPrivilegedFanCommand(mode: command)
+        // Only a running helper can restore manual control on parent death.
+        // Installation is a separate, explicit action in Permissions.
+        guard mode != .auto, ensureHelperInstallStateChecked() else { return false }
+        return startInstalledFanControlLease(mode: String(mode.percent))
     }
 
     /// Restores automatic mode through the installed helper, with direct/authorization fallbacks.
-    public func setFanAuto(allowAuthorizationPrompt: Bool = true) -> Bool {
-        stopInstalledFanControlLease()
+    public func setFanAuto(allowAuthorizationPrompt: Bool = false) -> Bool {
+        guard stopInstalledFanControlLease() else { return false }
         if let helperResult = runInstalledHelperCommand(mode: "auto") {
             return helperResult
         }
@@ -214,35 +215,12 @@ public nonisolated final class SMCHelper: @unchecked Sendable {
             return true
         }
 
-        NSLog("[SMCHelper] Direct SMC write requires root privileges, attempting elevated execution...")
-        return runPrivilegedFanCommand(mode: "auto", allowAuthorizationPrompt: allowAuthorizationPrompt)
-    }
-
-    /// Runs privileged fan control command via AppleScript / authorization
-    public func runPrivilegedFanCommand(mode: String, allowAuthorizationPrompt: Bool = true) -> Bool {
-        if let helperResult = runInstalledHelperCommand(mode: mode) {
-            return helperResult
-        }
-
         guard allowAuthorizationPrompt else { return false }
-
-        // Manual modes must run under a lease that restores system control when
-        // Awake exits or crashes. A one-shot privileged command would leave the
-        // fans pinned with no owning process, so install the helper (same single
-        // authorization prompt) and start the normal lease instead.
-        if mode != "auto" {
-            guard installHelperToolSynchronously() else {
-                NSLog("[SMCHelper] Helper installation was cancelled or failed; refusing unsupervised fan control")
-                return false
-            }
-            return startInstalledFanControlLease(mode: mode)
-        }
-
         guard let digest = bundledHelperDigest() else { return false }
         let command = stagedHelperCommand(
             directory: "/private/tmp",
             expectedSHA256: digest,
-            action: "\"$binary\" \(shellQuote(mode))"
+            action: "\"$binary\" auto"
         )
         return runAuthorizedHelperCommand(command)
     }
@@ -400,9 +378,12 @@ public nonisolated final class SMCHelper: @unchecked Sendable {
         defer { fanLeaseStopLock.unlock() }
         fanLeaseLock.lock()
         let process = fanLeaseProcess
-        fanLeaseProcess = nil
         fanLeaseLock.unlock()
-        return stopFanControlLeaseProcess(process)
+        guard stopFanControlLeaseProcess(process) else { return false }
+        fanLeaseLock.lock()
+        if fanLeaseProcess === process { fanLeaseProcess = nil }
+        fanLeaseLock.unlock()
+        return true
     }
 
     /// Stops the lease and waits until the helper has actually exited. The old

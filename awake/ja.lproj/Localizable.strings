@@ -217,6 +217,7 @@
 "Reconnect" = "再接続";
 "Awake connects to Adobe After Effects through macOS Automation. Allow Automation access and enable Allow Scripts to Write Files and Access Network in Adobe After Effects. Your project is not saved or changed." = "macOSのオートメーション経由でAdobe After Effectsに接続します。オートメーションを許可し、Adobe After Effectsの環境設定で「スクリプトによるファイルへの書き込みとネットワークへのアクセスを許可」を有効にしてください。プロジェクトが保存・変更されることはありません。";
 "Adobe After Effects integration failed. Check Automation permission and allow scripts to write files in Adobe After Effects." = "Adobe After Effectsと連携できません。オートメーションの許可と、スクリプトによるファイル書き込みの設定を確認してください。";
-"Link to monitor the render queue." = "連携するとレンダーキューを監視できます。";
+"aerender works without linking. Link to monitor the render queue." = "aerender は連携なしで検出できます。連携するとレンダーキューも監視できます。";
+"Monitor aerender Only" = "aerender のみ監視";
 "Click or drag to start manual cooling. Auto stops manual cooling and keeps automatic rules enabled." = "クリックまたはドラッグで手動冷却を開始します。Autoに戻すと手動冷却だけが止まり、自動冷却の設定は変わりません。";
 "Look for the cup in your menu bar." = "メニューバーのカップが目印です。";

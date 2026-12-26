@@ -108,7 +108,7 @@ public final class DownloadMonitor: ObservableObject {
             if isBundle {
                 enumerator.skipDescendants()
             }
-            if !isRecentlyModified(url, isBundle: isBundle, fileManager: fileManager, now: now) {
+            if !isRecentlyModified(url, isBundle: isBundle && isDirectory, fileManager: fileManager, now: now) {
                 continue
             }
             names.append(url.lastPathComponent)
@@ -122,20 +122,23 @@ public final class DownloadMonitor: ObservableObject {
         fileManager: FileManager,
         now: Date
     ) -> Bool {
-        func modificationDate(_ url: URL) -> Date? {
-            try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        func recent(_ file: URL) -> Bool {
+            guard let date = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else {
+                return false
+            }
+            return (0..<partialFileMaxAge).contains(now.timeIntervalSince(date))
         }
-        var dates = [modificationDate(url)].compactMap { $0 }
-        // Safari writes into a file inside the .download bundle, which does
-        // not update the bundle's own date.
-        if isBundle, let contents = try? fileManager.contentsOfDirectory(
+        guard isBundle else { return recent(url) }
+        // The folder date also changes when Finder adds a hidden .DS_Store.
+        // Only actual writes to visible files count as Safari progress.
+        guard let contents = try? fileManager.contentsOfDirectory(
             at: url,
-            includingPropertiesForKeys: [.contentModificationDateKey]
-        ) {
-            dates += contents.compactMap(modificationDate)
+            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return false }
+        return contents.contains {
+            (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true && recent($0)
         }
-        guard let newest = dates.max() else { return false }
-        return now.timeIntervalSince(newest) < partialFileMaxAge
     }
 
     public func startMonitoring() {

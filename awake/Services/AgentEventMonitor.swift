@@ -33,18 +33,27 @@ public final class AgentEventMonitor: ObservableObject {
     deinit { timer?.invalidate() }
 
     public func updateEnabledProviders(_ providers: Set<AgentProvider>) {
+        guard providers != enabledProviders else { return }
+        generation += 1
         enabledProviders = providers
+        publishCounts(activeSessionCountByProvider.filter { providers.contains($0.key) })
         if timer != nil { reloadNow() }
     }
 
     public func startMonitoring() {
         guard timer == nil else { return }
-        observer = FileTreeObserver(url: store.directoryURL) { [weak self] in self?.reloadNow() }
+        observer = FileTreeObserver(url: store.directoryURL) { [weak self] in
+            guard let self, self.timer != nil else { return }
+            self.reloadNow()
+        }
         reloadNow()
         // The heartbeat checks process liveness/expiry using cached snapshots;
         // FSEvents handles atomic cross-process writes and renames.
         timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.reloadNow(reloadingFiles: false) }
+            Task { @MainActor [weak self] in
+                guard let self, self.timer != nil else { return }
+                self.reloadNow(reloadingFiles: false)
+            }
         }
     }
 
@@ -65,10 +74,11 @@ public final class AgentEventMonitor: ObservableObject {
         if reloadFiles { lastFileReload = Date() }
         let generation = self.generation
         let store = self.store
+        let providers = enabledProviders
         queue.async { [weak self] in
             // Recheck source PID/expiry every tick, but read files only after a
             // directory change (plus a recovery scan for missed notifications).
-            let events = store.loadValidEvents(reloadingFiles: reloadFiles)
+            let events = store.loadValidEvents(reloadingFiles: reloadFiles, enabledProviders: providers)
             guard let self else { return }
             Task { @MainActor in
                 self.reloadInProgress = false
@@ -83,13 +93,14 @@ public final class AgentEventMonitor: ObservableObject {
 
     private func apply(_ events: [AgentHookEvent]) {
         let sessions = Self.activeSessions(from: events, enabledProviders: enabledProviders)
-        activeSessionCount = sessions.count
-        if hasActiveSession != !sessions.isEmpty { hasActiveSession = !sessions.isEmpty }
-        let counts = Dictionary(grouping: sessions, by: \.provider).mapValues(\.count)
-        if activeSessionCountByProvider != counts { activeSessionCountByProvider = counts }
+        publishCounts(Dictionary(grouping: sessions, by: \.provider).mapValues(\.count))
+    }
 
-        // Retain the latest terminal event to reject delayed older activity,
-        // including after app restarts. A newer turn replaces the same file.
+    private func publishCounts(_ counts: [AgentProvider: Int]) {
+        let total = counts.values.reduce(0, +)
+        activeSessionCount = total
+        if activeSessionCountByProvider != counts { activeSessionCountByProvider = counts }
+        if hasActiveSession != !counts.isEmpty { hasActiveSession = !counts.isEmpty }
     }
 
     nonisolated public static func activeSessions(

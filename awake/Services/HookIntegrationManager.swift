@@ -14,6 +14,8 @@ public enum HookIntegrationStatus: String, Sendable {
     case needsRepair
     case unverified
 
+    var allowsMonitoring: Bool { self == .linked || self == .unverified }
+
     public var label: String {
         switch self {
         case .unlinked: return L10n.string("Not linked")
@@ -35,19 +37,23 @@ public final class HookIntegrationManager: ObservableObject {
 
     private static let ownerMarker = "pmgwork.awake"
     private let fileManager: FileManager
+    private let sessionStore: AgentSessionStore
     private let settings: SettingsStore
     private let homeURL: URL
     private let applicationSearchDirectories: [URL]
     private let applicationURLForBundleIdentifier: (String) -> URL?
+    private var bridgeValidation: Task<Void, Never>?
 
     public init(
         fileManager: FileManager = .default,
+        sessionStore: AgentSessionStore = .shared,
         settings: SettingsStore? = nil,
         homeURL: URL = FileManager.default.homeDirectoryForCurrentUser,
         applicationSearchDirectories: [URL]? = nil,
         applicationURLForBundleIdentifier: ((String) -> URL?)? = nil
     ) {
         self.fileManager = fileManager
+        self.sessionStore = sessionStore
         self.settings = settings ?? .shared
         self.homeURL = homeURL
         self.applicationSearchDirectories = applicationSearchDirectories ?? [
@@ -70,12 +76,7 @@ public final class HookIntegrationManager: ObservableObject {
               AgentProvider.allCases.contains(where: { installedEntryExists(for: $0) }),
               !fileManager.contentsEqual(atPath: bundledURL.path, andPath: bridgeDestinationURL.path)
         else { return }
-        do {
-            _ = try installBridge()
-        } catch {
-            NSLog("[HookIntegrationManager] Failed to update the hook bridge: %@", error.localizedDescription)
-        }
-        refreshStatuses()
+        perform { _ = try self.installBridge() }
     }
 
     public func status(for provider: AgentProvider) -> HookIntegrationStatus {
@@ -88,6 +89,11 @@ public final class HookIntegrationManager: ObservableObject {
 
     public func install(_ provider: AgentProvider) {
         perform {
+            if !self.installedEntryExists(for: provider) {
+                // Also covers old installations and hooks delivered late
+                // while this agent was unlinked.
+                try self.sessionStore.discardOpenSessions(for: provider)
+            }
             let bridge = try self.installBridge()
             if provider == .openCode {
                 try self.installOpenCodePlugin(bridgeURL: bridge)
@@ -97,7 +103,7 @@ public final class HookIntegrationManager: ObservableObject {
         } onSuccess: { [weak self] in
             self?.settings.clearProviderTest(provider)
             // Linking is how users say they want this agent watched.
-            self?.settings.enableAgent(for: provider)
+            self?.settings.setAgentEnabled(true, for: provider)
         }
     }
 
@@ -111,43 +117,48 @@ public final class HookIntegrationManager: ObservableObject {
             if !AgentProvider.allCases.contains(where: { self.installedEntryExists(for: $0) }) {
                 try? self.fileManager.removeItem(at: self.bridgeDestinationURL)
             }
+            // A later relink repeats cleanup before accepting new events.
+            try? self.sessionStore.discardOpenSessions(for: provider)
         } onSuccess: { [weak self] in
+            self?.settings.setAgentEnabled(false, for: provider)
             self?.settings.clearProviderTest(provider)
         }
     }
 
     public func test(_ provider: AgentProvider) {
         perform {
-            guard self.bridgeIsValid else { throw IntegrationError.bridgeUnavailable }
-            let sessionID = "\(AgentHookEvent.integrationTestSessionIDPrefix)\(UUID().uuidString)"
-            try self.runBridge(provider: provider, sessionID: sessionID, state: .active, reason: "integration-test")
-            let found = AgentSessionStore.shared.loadValidEvents(cleaningInvalidFiles: false).contains {
-                $0.provider == provider && $0.sessionID == sessionID && $0.state == .active
+            guard Self.checkBridge(at: self.bridgeDestinationURL) else { throw IntegrationError.bridgeUnavailable }
+            guard self.configurationMatchesInstallation(for: provider) else {
+                throw IntegrationError.invalidConfiguration(self.configurationURL(for: provider).path)
             }
-            guard found else { throw IntegrationError.testEventNotReceived }
+            let sessionID = "\(AgentHookEvent.integrationTestSessionIDPrefix)\(UUID().uuidString)"
+            defer { self.sessionStore.remove(provider: provider, sessionID: sessionID) }
+            try self.runBridge(provider: provider, sessionID: sessionID, state: .active, reason: "integration-test")
+            guard self.sessionStore.receivedTestEvent(provider: provider, sessionID: sessionID) else {
+                throw IntegrationError.testEventNotReceived
+            }
             try self.runBridge(provider: provider, sessionID: sessionID, state: .idle, reason: "integration-test-complete")
-            // Remove the synthetic session explicitly so no residue depends on
-            // monitor poll timing. The monitor also ignores test traffic, so
-            // this can never auto-start Keep Awake.
-            AgentSessionStore.shared.remove(provider: provider, sessionID: sessionID)
         } onSuccess: { [weak self] in
             guard let self else { return }
             self.settings.markProviderTested(provider)
-            AgentEventMonitor.shared.reloadNow()
         }
     }
 
     public func refreshStatuses() {
+        refreshStatuses(verifiedBridge: nil)
+    }
+
+    private func refreshStatuses(verifiedBridge: Bool?) {
+        bridgeValidation?.cancel()
         refreshToolAvailability()
+        let bridge = bridgeDestinationURL
+        let available = verifiedBridge ?? fileManager.isExecutableFile(atPath: bridge.path)
         var result: [AgentProvider: HookIntegrationStatus] = [:]
         for provider in AgentProvider.allCases {
             let hasEntry = installedEntryExists(for: provider)
             if !hasEntry {
                 result[provider] = .unlinked
-            } else if !configurationIsValid(for: provider)
-                        || !entryReferencesCurrentPath(for: provider)
-                        || !bridgeIsValid
-                        || (provider == .openCode && !openCodePluginIsValid) {
+            } else if !available || !configurationMatchesInstallation(for: provider) {
                 result[provider] = .needsRepair
             } else if settings.providerLastTestedAt[provider] == nil {
                 result[provider] = .unverified
@@ -155,13 +166,31 @@ public final class HookIntegrationManager: ObservableObject {
                 result[provider] = .linked
             }
         }
-        statuses = result
+        guard verifiedBridge == nil, result.values.contains(where: \.allowsMonitoring) else {
+            statuses = result
+            return
+        }
+        // A single signature check covers all linked agents. Apply missing
+        // or broken configs immediately, but never enable a new link before
+        // the bridge has passed validation.
+        var interim = result
+        for (provider, status) in result where status.allowsMonitoring {
+            interim[provider] = statuses[provider]
+        }
+        statuses = interim
+        bridgeValidation = Task { [weak self, result] in
+            let valid = await Task.detached(priority: .utility) { Self.checkBridge(at: bridge) }.value
+            guard !Task.isCancelled else { return }
+            self?.statuses = valid ? result : result.mapValues { $0.allowsMonitoring ? .needsRepair : $0 }
+        }
     }
 
     /// Runs an operation off the main thread so a slow or wedged bridge can
     /// never freeze the UI, then publishes the result on the main actor.
     private func perform(_ operation: @escaping () throws -> Void, onSuccess: (() -> Void)? = nil) {
         guard !isWorking else { return }
+        bridgeValidation?.cancel()
+        let bridge = bridgeDestinationURL
         isWorking = true
         lastError = nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -172,6 +201,7 @@ public final class HookIntegrationManager: ObservableObject {
             } catch {
                 outcome = .failure(error)
             }
+            let verified = Self.checkBridge(at: bridge)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 switch outcome {
@@ -181,8 +211,8 @@ public final class HookIntegrationManager: ObservableObject {
                     self.lastError = error.localizedDescription
                     NSLog("[HookIntegrationManager] %@", error.localizedDescription)
                 }
+                self.refreshStatuses(verifiedBridge: verified)
                 self.isWorking = false
-                self.refreshStatuses()
             }
         }
     }
@@ -192,7 +222,7 @@ public final class HookIntegrationManager: ObservableObject {
             .appendingPathComponent("Awake", isDirectory: true)
     }
 
-    private var bridgeDestinationURL: URL {
+    var bridgeDestinationURL: URL {
         awakeSupportURL.appendingPathComponent("bin", isDirectory: true)
             .appendingPathComponent("AwakeHookBridge", isDirectory: false)
     }
@@ -205,10 +235,10 @@ public final class HookIntegrationManager: ObservableObject {
         awakeSupportURL.appendingPathComponent("integrations/opencode", isDirectory: true)
     }
 
-    private var bridgeIsValid: Bool {
-        guard fileManager.isExecutableFile(atPath: bridgeDestinationURL.path) else { return false }
+    private nonisolated static func checkBridge(at url: URL) -> Bool {
+        guard FileManager.default.isExecutableFile(atPath: url.path) else { return false }
         var staticCode: SecStaticCode?
-        let createStatus = SecStaticCodeCreateWithPath(bridgeDestinationURL as CFURL, [], &staticCode)
+        let createStatus = SecStaticCodeCreateWithPath(url as CFURL, [], &staticCode)
         guard createStatus == errSecSuccess, let staticCode else { return false }
         return SecStaticCodeCheckValidity(staticCode, SecCSFlags(rawValue: kSecCSCheckAllArchitectures), nil) == errSecSuccess
     }
@@ -222,14 +252,15 @@ public final class HookIntegrationManager: ObservableObject {
         let directory = bridgeDestinationURL.deletingLastPathComponent()
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let temporary = directory.appendingPathComponent(".AwakeHookBridge.\(UUID().uuidString)")
+        defer { try? fileManager.removeItem(at: temporary) }
         try fileManager.copyItem(at: bundledURL, to: temporary)
         try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: temporary.path)
+        guard Self.checkBridge(at: temporary) else { throw IntegrationError.invalidBridgeSignature }
         if fileManager.fileExists(atPath: bridgeDestinationURL.path) {
             _ = try fileManager.replaceItemAt(bridgeDestinationURL, withItemAt: temporary)
         } else {
             try fileManager.moveItem(at: temporary, to: bridgeDestinationURL)
         }
-        guard bridgeIsValid else { throw IntegrationError.invalidBridgeSignature }
         return bridgeDestinationURL
     }
 
@@ -267,84 +298,84 @@ public final class HookIntegrationManager: ObservableObject {
         provider == .openCode ? openCodeConfigurationURLs : [configurationURL(for: provider)]
     }
 
-    private func mergeHookConfiguration(for provider: AgentProvider, bridgeURL: URL) throws {
+    /// The installer, status check and Test button share one list of the
+    /// events, matchers and command lines required for a complete link.
+    private struct Hook {
+        let event: String
+        let command: String
+        let matcher: String?
+        let direct: Bool
+        let timeout: Int
+
+        var group: [String: Any] {
+            let handler: [String: Any] = ["type": "command", "command": command, "timeout": timeout]
+            if direct { return handler }
+            var result: [String: Any] = ["hooks": [handler]]
+            if let matcher { result["matcher"] = matcher }
+            return result
+        }
+
+        func matches(_ group: [String: Any]) -> Bool {
+            if let matcher {
+                guard group["matcher"] as? String == matcher else { return false }
+            } else if group["matcher"] != nil {
+                guard let value = group["matcher"] as? String, value.isEmpty || value == "*" else { return false }
+            }
+            let handlers = direct ? [group] : (group["hooks"] as? [[String: Any]] ?? [])
+            return handlers.contains {
+                $0["type"] as? String == "command" && $0["command"] as? String == command
+            }
+        }
+    }
+
+    private func requiredHooks(for provider: AgentProvider, bridgeURL: URL) -> [Hook] {
+        let events: [String]
+        switch provider {
+        case .codex:
+            events = ["UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "Interrupt", "SessionEnd"]
+        case .claude:
+            events = ["UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "StopFailure", "SessionEnd", "Notification"]
+        case .antigravity:
+            events = ["PreInvocation", "PostToolUse", "Stop"]
+        case .openCode:
+            return []
+        }
+        return events.map { event in
+            if provider == .antigravity {
+                return Hook(event: event, command: command(bridgeURL, provider: provider, event: event),
+                            matcher: event == "PostToolUse" ? "*" : nil, direct: event != "PostToolUse", timeout: 5)
+            }
+            return Hook(event: event, command: command(bridgeURL, provider: provider),
+                        matcher: event == "Notification" ? "idle_prompt" : nil, direct: false,
+                        timeout: ["Interrupt", "SessionEnd"].contains(event) ? 1 : 2)
+        }
+    }
+
+    func mergeHookConfiguration(for provider: AgentProvider, bridgeURL: URL) throws {
         let url = configurationURL(for: provider)
         var root = try readJSONObject(at: url)
+        let required = requiredHooks(for: provider, bridgeURL: bridgeURL)
         if provider == .antigravity {
-            root[Self.ownerMarker] = [
-                "PreInvocation": [[
-                    "type": "command",
-                    "command": command(bridgeURL, provider: provider, event: "PreInvocation"),
-                    "timeout": 5,
-                ]],
-                "PostToolUse": [[
-                    "matcher": "*",
-                    "hooks": [[
-                        "type": "command",
-                        "command": command(bridgeURL, provider: provider, event: "PostToolUse"),
-                        "timeout": 5,
-                    ]],
-                ]],
-                "Stop": [[
-                    "type": "command",
-                    "command": command(bridgeURL, provider: provider, event: "Stop"),
-                    "timeout": 5,
-                ]],
-            ]
+            root[Self.ownerMarker] = Dictionary(uniqueKeysWithValues: required.map { ($0.event, [$0.group]) })
         } else {
-            let hooksValue = root["hooks"]
-            guard hooksValue == nil || hooksValue is [String: Any] else {
+            guard root["hooks"] == nil || root["hooks"] is [String: Any] else {
                 throw IntegrationError.invalidConfiguration(url.path)
             }
-            var hooks = hooksValue as? [String: Any] ?? [:]
-            let eventNames: [String]
-            switch provider {
-            case .codex:
-                eventNames = ["UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "Interrupt", "SessionEnd"]
-            case .claude:
-                eventNames = ["UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "StopFailure", "SessionEnd"]
-            default:
-                eventNames = []
-            }
-            for eventName in eventNames {
-                let groupsValue = hooks[eventName]
-                guard groupsValue == nil || groupsValue is [[String: Any]] else {
+            var hooks = root["hooks"] as? [String: Any] ?? [:]
+            for hook in required {
+                let groups = hooks[hook.event]
+                guard groups == nil || groups is [[String: Any]] else {
                     throw IntegrationError.invalidConfiguration(url.path)
                 }
-                var groups = groupsValue as? [[String: Any]] ?? []
-                groups = removingOwnedGroups(groups)
-                groups.append([
-                    "hooks": [[
-                        "type": "command",
-                        "command": command(bridgeURL, provider: provider),
-                        "timeout": eventName == "SessionEnd" || eventName == "Interrupt" ? 1 : 2,
-                    ]],
-                ])
-                hooks[eventName] = groups
-            }
-            if provider == .claude {
-                let groupsValue = hooks["Notification"]
-                guard groupsValue == nil || groupsValue is [[String: Any]] else {
-                    throw IntegrationError.invalidConfiguration(url.path)
-                }
-                var groups = groupsValue as? [[String: Any]] ?? []
-                groups = removingOwnedGroups(groups)
-                groups.append([
-                    "matcher": "idle_prompt",
-                    "hooks": [[
-                        "type": "command",
-                        "command": command(bridgeURL, provider: provider),
-                        "timeout": 2,
-                    ]],
-                ])
-                hooks["Notification"] = groups
+                let others = removingOwnedGroups(groups as? [[String: Any]] ?? [], provider: provider)
+                hooks[hook.event] = others + [hook.group]
             }
             root["hooks"] = hooks
         }
         try writeJSONObject(root, to: url)
     }
 
-    private func removeOwnedHooks(for provider: AgentProvider) throws {
+    func removeOwnedHooks(for provider: AgentProvider) throws {
         let url = configurationURL(for: provider)
         guard fileManager.fileExists(atPath: url.path) else { return }
         var root = try readJSONObject(at: url)
@@ -353,7 +384,8 @@ public final class HookIntegrationManager: ObservableObject {
         } else if var hooks = root["hooks"] as? [String: Any] {
             for key in Array(hooks.keys) {
                 guard let groups = hooks[key] as? [[String: Any]] else { continue }
-                let cleaned = removingOwnedGroups(groups)
+                let cleaned = removingOwnedGroups(groups, provider: provider)
+                guard !groups.isEmpty else { continue }
                 if cleaned.isEmpty { hooks.removeValue(forKey: key) }
                 else { hooks[key] = cleaned }
             }
@@ -363,13 +395,24 @@ public final class HookIntegrationManager: ObservableObject {
         try writeJSONObject(root, to: url)
     }
 
-    private func removingOwnedGroups(_ groups: [[String: Any]]) -> [[String: Any]] {
+    /// Recognize the exact command we generate, including earlier home
+    /// directories. A similar owner name or a different executable is not ours.
+    private func isOwnedHandler(_ handler: [String: Any], provider: AgentProvider) -> Bool {
+        guard handler["type"] as? String == "command",
+              let text = handler["command"] as? String else { return false }
+        let arguments = " --provider \(provider.rawValue) --owner \(Self.ownerMarker)"
+        guard text.hasSuffix(arguments) else { return false }
+        let executable = text.dropLast(arguments.count)
+        guard executable.hasPrefix("'/"), executable.hasSuffix("/Awake/bin/AwakeHookBridge'") else { return false }
+        let path = executable.dropFirst().dropLast().replacingOccurrences(of: "'\\''", with: "'")
+        return shellQuote(path) == executable
+    }
+
+    private func removingOwnedGroups(_ groups: [[String: Any]], provider: AgentProvider) -> [[String: Any]] {
         groups.compactMap { group in
             guard let handlers = group["hooks"] as? [[String: Any]] else { return group }
-            let remaining = handlers.filter {
-                guard let command = $0["command"] as? String else { return true }
-                return !command.contains("--owner \(Self.ownerMarker)")
-            }
+            let remaining = handlers.filter { !isOwnedHandler($0, provider: provider) }
+            guard remaining.count != handlers.count else { return group }
             guard !remaining.isEmpty else { return nil }
             var copy = group
             copy["hooks"] = remaining
@@ -471,36 +514,40 @@ public final class HookIntegrationManager: ObservableObject {
 
     private func installedEntryExists(for provider: AgentProvider) -> Bool {
         for url in configurationURLs(for: provider) {
-            guard let data = try? Data(contentsOf: url),
-                  let text = String(data: data, encoding: .utf8) else { continue }
-            // JSONSerialization escapes "/" as "\/", so normalize before path matching.
-            // The owner marker itself contains no slashes and is unaffected.
-            let normalized = text.replacingOccurrences(of: "\\/", with: "/")
-            if provider == .openCode {
-                if normalized.contains(openCodePluginDirectoryURL.path)
-                    || normalized.contains(openCodePluginURL.absoluteString)
-                    || normalized.contains(openCodePluginDirectoryURL.absoluteString) {
+            guard let root = try? readJSONObject(at: url, allowsJSONC: provider == .openCode) else {
+                // An unreadable configuration can still depend on the bridge.
+                // Never treat it as a working link or delete the bridge for it.
+                if let text = try? String(contentsOf: url, encoding: .utf8),
+                   text.contains(Self.ownerMarker) || text.contains("AwakeHookBridge")
+                    || text.replacingOccurrences(of: "\\/", with: "/").contains(openCodePluginDirectoryURL.path) {
                     return true
                 }
                 continue
             }
-            if normalized.contains("--owner \(Self.ownerMarker)")
-                || (provider == .antigravity && normalized.contains("\"\(Self.ownerMarker)\"")) {
-                return true
+            switch provider {
+            case .openCode:
+                if ["plugin", "plugins"].contains(where: { key in
+                    (root[key] as? [Any])?.contains(where: isOwnedOpenCodePlugin) == true
+                }) { return true }
+            case .antigravity:
+                if root[Self.ownerMarker] != nil { return true }
+            case .codex, .claude:
+                guard let hooks = root["hooks"] as? [String: Any] else { continue }
+                for case let groups as [[String: Any]] in hooks.values {
+                    for group in groups {
+                        if let handlers = group["hooks"] as? [[String: Any]],
+                           handlers.contains(where: { isOwnedHandler($0, provider: provider) }) { return true }
+                    }
+                }
             }
         }
         return false
     }
 
-    private func configurationIsValid(for provider: AgentProvider) -> Bool {
+    func configurationMatchesInstallation(for provider: AgentProvider) -> Bool {
         let activeURL = configurationURL(for: provider)
-        return (try? readJSONObject(at: activeURL, allowsJSONC: provider == .openCode)) != nil
-    }
-
-    private func entryReferencesCurrentPath(for provider: AgentProvider) -> Bool {
-        let activeURL = configurationURL(for: provider)
+        guard let root = try? readJSONObject(at: activeURL, allowsJSONC: provider == .openCode) else { return false }
         if provider == .openCode {
-            guard let root = try? readJSONObject(at: activeURL, allowsJSONC: true) else { return false }
             let accepted: Set<String> = [
                 openCodePluginDirectoryURL.absoluteString,
                 openCodePluginDirectoryURL.path,
@@ -513,12 +560,14 @@ public final class HookIntegrationManager: ObservableObject {
                     return false
                 }
             }
-            return true
+            return openCodePluginIsValid
         }
-        guard let text = try? String(contentsOf: activeURL, encoding: .utf8) else { return false }
-        // Written JSON escapes "/" as "\/", so compare against the unescaped form.
-        let normalized = text.replacingOccurrences(of: "\\/", with: "/")
-        return normalized.contains(bridgeDestinationURL.path)
+        let key = provider == .antigravity ? Self.ownerMarker : "hooks"
+        guard let hooks = root[key] as? [String: Any] else { return false }
+        return requiredHooks(for: provider, bridgeURL: bridgeDestinationURL).allSatisfy { hook in
+            guard let groups = hooks[hook.event] as? [[String: Any]] else { return false }
+            return groups.contains(where: hook.matches)
+        }
     }
 
     private var openCodePluginIsValid: Bool {
@@ -648,7 +697,7 @@ public final class HookIntegrationManager: ObservableObject {
         guard !data.isEmpty else { return [:] }
         let parseData: Data
         if allowsJSONC, let text = String(data: data, encoding: .utf8) {
-            parseData = Data(stripJSONC(text).utf8)
+            parseData = Data(Self.stripJSONC(text).utf8)
         } else {
             parseData = data
         }
@@ -667,7 +716,7 @@ public final class HookIntegrationManager: ObservableObject {
            let text = String(data: data, encoding: .utf8),
            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            let edited = JSONCTextEditor.applying(changes, to: text),
-           let parsed = try? JSONSerialization.jsonObject(with: Data(stripJSONC(edited).utf8)) as? [String: Any],
+           let parsed = try? JSONSerialization.jsonObject(with: Data(Self.stripJSONC(edited).utf8)) as? [String: Any],
            changes.allSatisfy({ change in
                guard let value = change.value else { return parsed[change.key] == nil }
                return (parsed[change.key] as? NSObject)?.isEqual(value) == true
@@ -689,38 +738,40 @@ public final class HookIntegrationManager: ObservableObject {
     }
 
     private func writeConfiguration(_ data: Data, to url: URL, allowsJSONC: Bool) throws {
-        let backup = url.appendingPathExtension("awake-backup")
-        do {
-            try atomicWrite(data, to: url, permissions: 0o600, createsBackup: true)
-            _ = try readJSONObject(at: url, allowsJSONC: allowsJSONC)
-        } catch {
-            if fileManager.fileExists(atPath: backup.path) {
-                try? fileManager.removeItem(at: url)
-                try? fileManager.copyItem(at: backup, to: url)
+        // Keep a dotfile symlink in place. A dangling link is not a new config.
+        let destination = url.resolvingSymlinksInPath()
+        if (try? fileManager.destinationOfSymbolicLink(atPath: url.path)) != nil {
+            guard (try? destination.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+                throw IntegrationError.invalidConfiguration(url.path)
             }
-            throw error
+        }
+        try atomicWrite(data, to: destination, permissions: 0o600) { staged in
+            // Validate before committing. The initial backup is for the user,
+            // never a rollback source for a later edit.
+            _ = try self.readJSONObject(at: staged, allowsJSONC: allowsJSONC)
+            let backup = url.appendingPathExtension("awake-backup")
+            if self.fileManager.fileExists(atPath: destination.path),
+               !self.fileManager.fileExists(atPath: backup.path) {
+                try self.fileManager.copyItem(at: destination, to: backup)
+            }
         }
     }
 
-    private func atomicWrite(_ data: Data, to url: URL, permissions: Int, createsBackup: Bool = false) throws {
+    private func atomicWrite(
+        _ data: Data, to url: URL, permissions: Int,
+        beforeCommit: ((URL) throws -> Void)? = nil
+    ) throws {
         let directory = url.deletingLastPathComponent()
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        if createsBackup, fileManager.fileExists(atPath: url.path) {
-            let backup = url.appendingPathExtension("awake-backup")
-            // Keep the first backup: it is the only copy of the file before
-            // Awake ever modified it (later writes contain the already
-            // rewritten file).
-            if !fileManager.fileExists(atPath: backup.path) {
-                try fileManager.copyItem(at: url, to: backup)
-            }
-        }
         let temporary = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString)")
+        defer { try? fileManager.removeItem(at: temporary) }
         try data.write(to: temporary, options: .atomic)
         try fileManager.setAttributes([.posixPermissions: permissions], ofItemAtPath: temporary.path)
-        if fileManager.fileExists(atPath: url.path) {
-            _ = try fileManager.replaceItemAt(url, withItemAt: temporary)
-        } else {
-            try fileManager.moveItem(at: temporary, to: url)
+        try beforeCommit?(temporary)
+        // Staging beside the destination gives rename a single atomic commit
+        // point. A failure must leave the original file untouched.
+        guard rename(temporary.path, url.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
     }
 
@@ -750,7 +801,7 @@ public final class HookIntegrationManager: ObservableObject {
         return result
     }
 
-    private func stripJSONC(_ text: String) -> String {
+    nonisolated static func stripJSONC(_ text: String) -> String {
         var result = ""
         var index = text.startIndex
         var inString = false
@@ -774,7 +825,7 @@ public final class HookIntegrationManager: ObservableObject {
             }
             if character == "/", next < text.endIndex, text[next] == "/" {
                 index = text.index(after: next)
-                while index < text.endIndex, text[index] != "\n" { index = text.index(after: index) }
+                while index < text.endIndex, !text[index].isNewline { index = text.index(after: index) }
                 continue
             }
             if character == "/", next < text.endIndex, text[next] == "*" {
@@ -804,7 +855,7 @@ public final class HookIntegrationManager: ObservableObject {
                     let marker = text.index(after: lookahead)
                     guard marker < text.endIndex else { break }
                     if text[marker] == "/" {
-                        lookahead = text[marker...].firstIndex(of: "\n") ?? text.endIndex
+                        lookahead = text[marker...].firstIndex(where: \.isNewline) ?? text.endIndex
                     } else if text[marker] == "*" {
                         let body = text.index(after: marker)
                         lookahead = text.range(of: "*/", range: body..<text.endIndex)?.upperBound ?? text.endIndex

@@ -1,5 +1,6 @@
 """Run with python3 -m unittest discover -s awakeTests -p 'ReleaseScriptsTests.py'."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -33,12 +34,16 @@ class ReleaseScriptsTests(unittest.TestCase):
         self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}",
                         COMMAND_LOG=str(self.log), TEST_VERSION="0.6.0-beta.1",
                         TEST_RELEASE_EXISTS="1", TEST_EXPECTED_BRANCH="develop", TEST_BRANCH_MISMATCH="0", DEVELOPER_DIR="/test/Xcode",
-                        TEST_APPCAST=appcast("0.6.0-beta.1"))
+                        TEST_APPCAST=appcast("0.6.0-beta.1"), TEST_GIT_LOG=str(self.root / "git.log"),
+                        TEST_NOTES=str(self.root / "posted.md"))
         self.stub("gh", '''#!/usr/bin/env python3
 import json, os, sys
 a = sys.argv[1:]
 with open(os.environ['COMMAND_LOG'], 'a') as f: f.write(json.dumps(a) + '\\n')
 if a[:2] == ['repo', 'view']: print('PMGWork/awake')
+elif '--notes-file' in a:
+    with open(a[a.index('--notes-file') + 1]) as source, open(os.environ['TEST_NOTES'], 'w') as target:
+        target.write(source.read())
 elif a[:2] == ['release', 'download']:
     with open(os.path.join(a[a.index('--dir') + 1], 'appcast.xml'), 'w') as f: f.write(os.environ['TEST_APPCAST'])
 elif a[0] == 'api':
@@ -46,11 +51,15 @@ elif a[0] == 'api':
     if 'select(' in query:
         if os.environ['TEST_RELEASE_EXISTS'] == '1': print('123')
     elif query == '.draft': print('true')
-    elif query == '.assets[].name':
-        print('Awake-' + os.environ['TEST_VERSION'] + '.zip')
-        print('appcast.xml')
+    elif query.endswith('/123'):
+        version = os.environ['TEST_VERSION']
+        assets = [{'name': 'appcast.xml'}, {'name': 'Awake-' + version + '.zip', 'size': 1}]
+        print(json.dumps(dict(tag_name='v' + version, draft=True,
+                              body=os.environ.get('TEST_BODY', ''),
+                              assets=json.loads(os.environ.get('TEST_ASSETS', json.dumps(assets))))))
 ''')
         self.stub("git", '''#!/bin/sh
+echo "$*" >> "$TEST_GIT_LOG"
 case "$1" in
   remote) echo https://github.com/PMGWork/awake.git ;;
   rev-parse)
@@ -136,7 +145,7 @@ esac
     def test_stable_draft_from_main(self):
         self.prepare_artifacts()
         dist = self.root / "dist"
-        (dist / "Awake-0.5.1.zip").touch()
+        (dist / "Awake-0.5.1.zip").write_bytes(b"a")
         (dist / "appcast.xml").write_text(appcast("0.5.1"))
         self.env.update(TEST_EXPECTED_BRANCH="main", TEST_RELEASE_EXISTS="0")
         result = self.run_script("release.sh", "--skip-build", "0.5.1")
@@ -148,7 +157,7 @@ esac
     def prepare_artifacts(self):
         dist = self.root / "dist"
         dist.mkdir()
-        (dist / "Awake-0.6.0-beta.1.zip").touch()
+        (dist / "Awake-0.6.0-beta.1.zip").write_bytes(b"a")
         (dist / "appcast.xml").write_text(appcast("0.6.0-beta.1"))
 
     def test_new_beta_draft_is_prerelease(self):
@@ -209,6 +218,84 @@ else: sys.exit(42)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--prerelease=true --latest=false", result.stdout)
         self.assertFalse(any(c[:2] == ["release", "edit"] for c in self.calls()))
+
+    def test_wrong_archive_name_or_length_stops_publication_and_drafting(self):
+        version = self.env["TEST_VERSION"]
+        for archive in [
+            {"name": "Awake-0x6x0-betaX1.zip", "size": 1},
+            {"name": f"Awake-{version}.zip", "size": 2},
+        ]:
+            with self.subTest(archive=archive):
+                self.env["TEST_ASSETS"] = json.dumps([{"name": "appcast.xml"}, archive])
+                result = self.run_script("release.sh", "--publish", version)
+                self.assertNotEqual(result.returncode, 0)
+        self.prepare_artifacts()
+        (self.root / "dist" / f"Awake-{version}.zip").write_bytes(b"longer")
+        result = self.run_script("release.sh", "--skip-build", version)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(c[:2] in [["release", "edit"], ["release", "upload"], ["workflow", "run"]]
+                             for c in self.calls()))
+
+    def write_checksums(self, data):
+        version = self.env["TEST_VERSION"]
+        archive = self.root / "dist" / f"Awake-{version}.zip"
+        archive.write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        archive.with_suffix(".sha256").write_text(f"{digest}  {archive.name}\n")
+        (self.root / "dist" / f"release-notes-v{version}.md").write_text("First version\n")
+        return digest
+
+    def test_draft_reupload_replaces_only_its_checksum_block(self):
+        self.prepare_artifacts()
+        version = self.env["TEST_VERSION"]
+        self.env["TEST_RELEASE_EXISTS"] = "0"
+        old = self.write_checksums(b"a")
+        result = self.run_script("release.sh", "--skip-build", version)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        posted = Path(self.env["TEST_NOTES"])
+        original = posted.read_text()
+        self.assertIn(old, original)
+        edited = original.replace("First version", "Edited in GitHub") + "\n## Credits\nKeep this.\n"
+        self.env.update(TEST_RELEASE_EXISTS="1", TEST_BODY=edited)
+        new = self.write_checksums(b"b")
+        result = self.run_script("release.sh", "--skip-build", version)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(posted.read_text(), edited.replace(old, new))
+        self.assertTrue(any(c[:2] == ["release", "edit"] and "--notes-file" in c for c in self.calls()))
+
+    def test_inconsistent_checksums_stop_before_overwriting_draft_assets(self):
+        self.prepare_artifacts()
+        version = self.env["TEST_VERSION"]
+        old = self.write_checksums(b"a")
+        archive = self.root / "dist" / f"Awake-{version}.zip"
+        self.env["TEST_BODY"] = f"## SHA256\n\n```\n{old}  {archive.name}\n```\n"
+        archive.write_bytes(b"b")  # same size but no longer matches the sidecar
+        result = self.run_script("release.sh", "--skip-build", version)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not match", result.stderr)
+
+        self.write_checksums(b"b")
+        self.env["TEST_BODY"] = "## SHA256\n\n```\nManual verification instructions\n```\n"
+        result = self.run_script("release.sh", "--skip-build", version)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("customized", result.stderr)
+        self.assertFalse(any(c[:2] in [["release", "edit"], ["release", "upload"]] for c in self.calls()))
+        self.assertFalse(any(c.startswith(("tag ", "push ")) for c in
+                             Path(self.env["TEST_GIT_LOG"]).read_text().splitlines()))
+
+    def test_dry_run_never_fetches_or_changes_dist(self):
+        self.prepare_artifacts()
+        version = self.env["TEST_VERSION"]
+        self.env["TEST_RELEASE_EXISTS"] = "0"
+        self.write_checksums(b"a")
+        dist = self.root / "dist"
+        (dist / f".release-notes-with-checksums-v{version}.md").write_text("keep")
+        before = {p.name: p.read_bytes() for p in dist.iterdir()}
+        result = self.run_script("release.sh", "--dry-run", version)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(before, {p.name: p.read_bytes() for p in dist.iterdir()})
+        calls = Path(self.env["TEST_GIT_LOG"]).read_text().splitlines()
+        self.assertFalse(any(c.startswith(("fetch ", "push ", "tag ")) for c in calls))
 
 
 if __name__ == "__main__":

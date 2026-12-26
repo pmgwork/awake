@@ -54,6 +54,20 @@ public final class AwakeCoordinator: ObservableObject {
     public let closedDisplayModeManager = ClosedDisplayModeManager.shared
     public let lowPowerModeManager = LowPowerModeManager.shared
 
+    /// Idle-sleep assertions alone cannot confirm closed-lid protection.
+    public var sleepPreventionHealth: SleepPreventionHealth {
+        let health = sleepManager.health
+        guard isActive, settings.closedDisplayModeEnabled, lidMonitor.isLidClosed,
+              !closedDisplayModeManager.isLidProtected else { return health }
+        guard health != .failed else { return .failed }
+        if closedDisplayModeManager.lastError != nil &&
+            (!powerMonitor.isOnACPower || !isFanHelperInstalled) {
+            return .failed
+        }
+        // Waiting for a positive report, or relying on the AC-only fallback.
+        return .degraded
+    }
+
     private var cancellables = Set<AnyCancellable>()
     private var heartbeatTimer: Timer?
     /// Set when the user manually starts Keep Awake while the low-battery
@@ -66,7 +80,9 @@ public final class AwakeCoordinator: ObservableObject {
     }
 
     private init() {
-        eventMonitor.updateEnabledProviders(settings.enabledProviders)
+        eventMonitor.updateEnabledProviders(settings.enabledProviders.filter {
+            hookIntegrationManager.status(for: $0).allowsMonitoring
+        })
         downloadMonitor.updateFolder(path: settings.downloadFolderPath)
         renderMonitor.updateEnabledApps(settings.enabledRenderApps)
         SMCHelper.shared.prewarmHelperInstallState()
@@ -272,6 +288,7 @@ public final class AwakeCoordinator: ObservableObject {
         let installed = success && closedDisplayModeManager.isHelperInstalled
         if installed && !isRemovingHardwareAuthorization {
             fanController.allowPolicyRetry()
+            await closedDisplayModeManager.recoverSleepSettingIfNeeded()
             await lowPowerModeManager.retryIfNeeded()
             evaluateState()
         }
@@ -375,7 +392,7 @@ public final class AwakeCoordinator: ObservableObject {
         // A manual start below the cutoff does not unblock automatic reasons.
         if settings.agentMonitoringEnabled && !isLowBatteryCutoffActive {
             let end = agentCompletionGrace.update(
-                running: eventMonitor.hasActiveSession,
+                running: Set(eventMonitor.activeSessionCountByProvider.keys),
                 duration: settings.completionGraceDuration,
                 now: Date()
             )
@@ -527,6 +544,22 @@ public final class AwakeCoordinator: ObservableObject {
 
     // MARK: - Subscriptions & Heartbeat
     private func setupSubscriptions() {
+        // A persistent error produces one notification. Clearing it arms
+        // the same warning for the next failure, even across idle heartbeats.
+        for (source, errors) in [
+            ("sleep", sleepManager.$lastError),
+            ("lid", closedDisplayModeManager.$lastError),
+            ("low-power", lowPowerModeManager.$lastError)
+        ] {
+            errors.removeDuplicates()
+                .compactMap { $0 }
+                .sink { [weak self] error in
+                    self?.sendNotification(title: L10n.string("Keep Awake"), body: error,
+                                           identifier: "awake-protection-\(source)")
+                }
+                .store(in: &cancellables)
+        }
+
         settings.$agentMonitoringEnabled
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
@@ -547,15 +580,26 @@ public final class AwakeCoordinator: ObservableObject {
             }
             .store(in: &cancellables)
 
-        // Observe Settings agents change
+        // A provider must be enabled and linked. Explicit removal is not a
+        // completed run and must not start or extend a completion grace.
         settings.$monitoredAgents
+            .combineLatest(hookIntegrationManager.$statuses)
+            .map { agents, statuses in
+                Set(agents.filter(\.isEnabled).compactMap(\.provider).filter {
+                    statuses[$0]?.allowsMonitoring == true
+                })
+            }
+            .removeDuplicates()
             .receive(on: DispatchQueue.main)
-            .sink { agents in
-                AwakeCoordinator.shared.eventMonitor.updateEnabledProviders(Set(agents.filter(\.isEnabled).compactMap(\.provider)))
+            .sink { [weak self] providers in
+                guard let self else { return }
+                self.agentCompletionGrace.retainProviders(providers)
+                self.eventMonitor.updateEnabledProviders(providers)
+                self.evaluateState()
             }
             .store(in: &cancellables)
 
-        eventMonitor.$hasActiveSession
+        eventMonitor.$activeSessionCountByProvider
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.evaluateState() }
             .store(in: &cancellables)

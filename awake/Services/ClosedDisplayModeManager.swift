@@ -18,6 +18,7 @@ public final class ClosedDisplayModeManager: NSObject, ObservableObject {
     public static let shared = ClosedDisplayModeManager()
 
     @Published public private(set) var lastError: String?
+    @Published public private(set) var isLidProtected = false
     @Published public private(set) var isHelperInstalled = false
     @Published public private(set) var isCheckingHelper = false
     @Published public private(set) var hasCheckedHelper = false
@@ -87,7 +88,9 @@ public final class ClosedDisplayModeManager: NSObject, ObservableObject {
         isCheckingHelper = false
         guard requested else { return }
         guard isHelperInstalled else {
-            lastError = L10n.string("Install or update the helper in Permissions to stay awake with the lid closed.")
+            if !restorationFailed {
+                lastError = L10n.string("Install or update the helper in Permissions to stay awake with the lid closed.")
+            }
             return
         }
         // Let any in-flight startup recovery finish before launching a new
@@ -130,19 +133,25 @@ public final class ClosedDisplayModeManager: NSObject, ObservableObject {
                 guard let self, self.process === process else { return }
                 self.process = nil
                 self.input = nil
+                self.isLidProtected = false
                 let failed = process.terminationStatus != 0
                 if self.isStopping {
-                    self.restorationFailed = failed
                     if failed {
-                        self.lastError = L10n.string("Couldn't restore normal sleep when the lid closes.")
+                        self.recordRestorationFailure()
                         // Try the marker-based recovery once; the warning stays
-                        // until restoration succeeds or the next lease starts.
+                        // until restoration succeeds.
                         await self.recoverSleepSettingIfNeeded()
+                    } else {
+                        self.recordRestorationSuccess()
                     }
                     // A session requested again while this lease was stopping.
                     if self.requested { await self.refreshHelperState() }
                 } else if self.requested {
-                    self.lastError = L10n.string("Couldn't keep the Mac awake with the lid closed.")
+                    if self.hasSleepMarker {
+                        self.recordRestorationFailure()
+                    } else {
+                        self.lastError = L10n.string("Couldn't keep the Mac awake with the lid closed.")
+                    }
                 }
             }
         }
@@ -176,7 +185,10 @@ public final class ClosedDisplayModeManager: NSObject, ObservableObject {
 
     private func performSleepRecovery() async -> Bool {
         guard process == nil else { return true }
-        guard await helperCheck() else { return false }
+        guard await helperCheck() else {
+            if hasSleepMarker { recordRestorationFailure() }
+            return false
+        }
         guard process == nil else { return true }
         let recovery = Process()
         recovery.executableURL = helperURL
@@ -193,13 +205,27 @@ public final class ClosedDisplayModeManager: NSObject, ObservableObject {
                 continuation.resume(returning: nil)
             }
         }
-        if status == 0 {
-            if restorationFailed && !requested { lastError = nil }
-            restorationFailed = false
+        if status == 0 && !hasSleepMarker {
+            recordRestorationSuccess()
             return true
         }
+        if restorationFailed || hasSleepMarker { recordRestorationFailure() }
         NSLog("[ClosedDisplayModeManager] Could not recover the sleep setting (status: %d)", status ?? -1)
         return false
+    }
+
+    private var hasSleepMarker: Bool {
+        FileManager.default.fileExists(atPath: sleepMarkerPath)
+    }
+
+    private func recordRestorationFailure() {
+        restorationFailed = true
+        lastError = L10n.string("Couldn't restore normal sleep when the lid closes.")
+    }
+
+    private func recordRestorationSuccess() {
+        if restorationFailed { lastError = nil }
+        restorationFailed = false
     }
 
     public func prepareForHelperRemoval() async -> Bool {
@@ -211,15 +237,13 @@ public final class ClosedDisplayModeManager: NSObject, ObservableObject {
                 try? await Task.sleep(for: .milliseconds(25))
             }
             guard process !== retiringProcess else { return false }
-            if retiringProcess.terminationStatus == 0 && !restorationFailed { return true }
         }
-        let hasMarker = FileManager.default.fileExists(atPath: sleepMarkerPath)
-        guard restorationFailed || hasMarker else { return true }
+        guard restorationFailed || hasSleepMarker else { return true }
         return await recoverSleepSettingIfNeeded()
     }
 
     /// The helper writes "ready" once the override is armed, then "protected",
-    /// "unprotected", or "open" whenever the closed-lid protection changes.
+    /// "unprotected", "open", or "restore-failed" on changes.
     private func handleOutput(_ lines: [String], endOfOutput: Bool, from process: Process) {
         guard self.process === process, requested, !isStopping else { return }
         let failure = L10n.string("Couldn't keep the Mac awake with the lid closed.")
@@ -227,19 +251,34 @@ public final class ClosedDisplayModeManager: NSObject, ObservableObject {
             switch (receivedReady, line) {
             case (false, "ready"):
                 receivedReady = true
+                // Authorization succeeded. Only a subsequent "protected"
+                // line can confirm the current lid is actually protected.
+                if !restorationFailed { lastError = nil }
+            case (true, "protected"):
+                isLidProtected = true
+                if !restorationFailed { lastError = nil }
+            case (true, "open"):
+                isLidProtected = false
+                restorationFailed = false
                 lastError = nil
-            case (true, "protected"), (true, "open"):
-                lastError = nil
+            case (true, "restore-failed"):
+                isLidProtected = false
+                recordRestorationFailure()
             default:
                 // "unprotected", or anything else from a helper that failed.
-                lastError = failure
+                isLidProtected = false
+                if !restorationFailed { lastError = failure }
             }
         }
-        if endOfOutput && !receivedReady { lastError = failure }
+        if endOfOutput {
+            isLidProtected = false
+            if !restorationFailed { lastError = failure }
+        }
     }
 
     @objc private func stop() {
         requested = false
+        if isLidProtected { isLidProtected = false }
         // A new session checks the helper right away.
         lastAutomaticCheck = nil
         // Called on every heartbeat while idle; @Published fires on every assignment.
@@ -257,7 +296,7 @@ public final class ClosedDisplayModeManager: NSObject, ObservableObject {
 
 /// Splits helper output into lines across reads. The pipe's readability
 /// handler runs on one queue at a time, and the lock covers the rest.
-private final class HelperOutputLines: @unchecked Sendable {
+private nonisolated final class HelperOutputLines: @unchecked Sendable {
     private let lock = NSLock()
     private var pending = Data()
 

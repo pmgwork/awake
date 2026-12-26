@@ -18,20 +18,43 @@ final class AgentSessionStoreTests: XCTestCase {
     func testCompletionGraceStartsOnceAndResetsForNextRun() {
         var grace = AgentCompletionGrace()
         let start = Date(timeIntervalSince1970: 1000)
-        XCTAssertNil(grace.update(running: false, duration: 180, now: start))
-        XCTAssertNil(grace.update(running: true, duration: 180, now: start))
+        XCTAssertNil(grace.update(running: [], duration: 180, now: start))
+        XCTAssertNil(grace.update(running: [.claude], duration: 180, now: start))
         let finish = start.addingTimeInterval(10)
-        XCTAssertEqual(grace.update(running: false, duration: 180, now: finish), finish.addingTimeInterval(180))
+        XCTAssertEqual(grace.update(running: [], duration: 180, now: finish), finish.addingTimeInterval(180))
         // Repeated polls must not extend the deadline, even after expiry.
-        XCTAssertEqual(grace.update(running: false, duration: 180, now: finish.addingTimeInterval(181)), finish.addingTimeInterval(180))
+        XCTAssertEqual(grace.update(running: [], duration: 180, now: finish.addingTimeInterval(181)), finish.addingTimeInterval(180))
         // Changing the duration applies to the original completion time.
-        XCTAssertEqual(grace.update(running: false, duration: 60, now: finish.addingTimeInterval(20)), finish.addingTimeInterval(60))
-        XCTAssertNil(grace.update(running: false, duration: 0, now: finish))
-        XCTAssertNil(grace.update(running: true, duration: 180, now: finish.addingTimeInterval(200)))
+        XCTAssertEqual(grace.update(running: [], duration: 60, now: finish.addingTimeInterval(20)), finish.addingTimeInterval(60))
+        XCTAssertNil(grace.update(running: [], duration: 0, now: finish))
+        XCTAssertNil(grace.update(running: [.claude], duration: 180, now: finish.addingTimeInterval(200)))
         let nextFinish = finish.addingTimeInterval(300)
-        XCTAssertEqual(grace.update(running: false, duration: 180, now: nextFinish), nextFinish.addingTimeInterval(180))
+        XCTAssertEqual(grace.update(running: [], duration: 180, now: nextFinish), nextFinish.addingTimeInterval(180))
         grace = AgentCompletionGrace()
-        XCTAssertNil(grace.update(running: false, duration: 180, now: nextFinish))
+        XCTAssertNil(grace.update(running: [], duration: 180, now: nextFinish))
+    }
+
+    func testUnlinkCancelsOnlyTheRemovedProvidersGraceAndLiveSessions() throws {
+        let now = Date()
+        var grace = AgentCompletionGrace()
+        _ = grace.update(running: [.codex, .claude], duration: 120, now: now)
+        grace.retainProviders([.codex])
+        XCTAssertNotNil(grace.update(running: [], duration: 120, now: now))
+        grace.retainProviders([.antigravity])
+        XCTAssertNil(grace.update(running: [], duration: 120, now: now))
+
+        for provider in [AgentProvider.claude, .codex] {
+            try store.save(AgentHookEvent(provider: provider, sessionID: "live", state: .active, reason: "PreToolUse"))
+        }
+        try store.save(AgentHookEvent(provider: .claude, sessionID: "finished", state: .idle, reason: "Stop"))
+        _ = store.loadValidEvents()
+        try store.discardOpenSessions(for: .claude)
+        // Relinking must not resurrect a cached snapshot or its on-disk copy.
+        for refresh in [false, true] {
+            let events = store.loadValidEvents(reloadingFiles: refresh)
+            XCTAssertEqual(events.filter { $0.state == .active }.map(\.provider), [.codex])
+            XCTAssertEqual(events.filter { $0.provider == .claude }.map(\.sessionID), ["finished"])
+        }
     }
 
     @MainActor
@@ -306,7 +329,7 @@ final class AgentSessionStoreTests: XCTestCase {
         {"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE"}
         """
         try Data(finishedLine.utf8).write(to: finishedTranscript)
-        try FileManager.default.setAttributes([.modificationDate: past], ofItemAtPath: finishedTranscript.path)
+        try FileManager.default.setAttributes([.modificationDate: past.addingTimeInterval(1)], ofItemAtPath: finishedTranscript.path)
 
         // 2. PLANNER_RESPONSE with tool_calls keeps long-running tool active past grace.
         let activeToolTranscript = directoryURL.appendingPathComponent("active-tool-transcript.jsonl")
@@ -314,7 +337,7 @@ final class AgentSessionStoreTests: XCTestCase {
         {"step_index":0,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command"}]}
         """
         try Data(activeToolLine.utf8).write(to: activeToolTranscript)
-        try FileManager.default.setAttributes([.modificationDate: past], ofItemAtPath: activeToolTranscript.path)
+        try FileManager.default.setAttributes([.modificationDate: past.addingTimeInterval(1)], ofItemAtPath: activeToolTranscript.path)
 
         // 3. Canceled transcript step after grace recovers missed Stop.
         let canceledTranscript = directoryURL.appendingPathComponent("canceled-transcript.jsonl")
@@ -323,7 +346,7 @@ final class AgentSessionStoreTests: XCTestCase {
         {"step_index":1,"type":"PLANNER_RESPONSE","status":"CANCELED","tool_calls":[{"name":"run_command"}]}
         """
         try Data(canceledLine.utf8).write(to: canceledTranscript)
-        try FileManager.default.setAttributes([.modificationDate: past], ofItemAtPath: canceledTranscript.path)
+        try FileManager.default.setAttributes([.modificationDate: past.addingTimeInterval(1)], ofItemAtPath: canceledTranscript.path)
 
         // 4. Deleted transcript after grace is dropped.
         let missingTranscript = directoryURL.appendingPathComponent("missing-transcript.jsonl")
@@ -371,7 +394,7 @@ final class AgentSessionStoreTests: XCTestCase {
             {"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE"}
             """
             try Data(contents.utf8).write(to: transcript)
-            try FileManager.default.setAttributes([.modificationDate: past], ofItemAtPath: transcript.path)
+            try FileManager.default.setAttributes([.modificationDate: past.addingTimeInterval(1)], ofItemAtPath: transcript.path)
 
             let sessionID = "multibyte-finished-\(padding)"
             try store.save(AgentHookEvent(
@@ -386,6 +409,84 @@ final class AgentSessionStoreTests: XCTestCase {
             let url = store.fileURL(provider: .antigravity, sessionID: "multibyte-finished-\(padding)")
             XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         }
+    }
+
+    func testDisabledAntigravityDoesNotConsumeTranscriptAndOldDoneCannotEndANewTurn() throws {
+        try store.prepareDirectory()
+        let transcript = directoryURL.appendingPathComponent("conversation.jsonl")
+        let now = Date()
+        try Data(#"{"type":"PLANNER_RESPONSE","status":"DONE"}"#.utf8).write(to: transcript)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-60)], ofItemAtPath: transcript.path)
+        let file = try store.save(AgentHookEvent(
+            provider: .antigravity, sessionID: "turns", state: .active, reason: "PreInvocation",
+            occurredAt: now.addingTimeInterval(-120), transcriptPath: transcript.path
+        ))
+        XCTAssertTrue(store.loadValidEvents(now: now, enabledProviders: [.codex]).isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertTrue(store.loadValidEvents(now: now, enabledProviders: [.antigravity]).isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        try store.save(AgentHookEvent(
+            provider: .antigravity, sessionID: "turns", state: .active, reason: "PreInvocation",
+            occurredAt: now.addingTimeInterval(-30), transcriptPath: transcript.path
+        ))
+        XCTAssertEqual(store.loadValidEvents(now: now).map(\.sessionID), ["turns"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @MainActor
+    func testFailedRewritePreservesCurrentDotfileAndSymlink() throws {
+        final class WriteFailure: FileManager, @unchecked Sendable {
+            override func setAttributes(_ attributes: [FileAttributeKey: Any], ofItemAtPath path: String) throws {
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+        }
+        let file = directoryURL.appendingPathComponent(".claude/settings.json")
+        let target = directoryURL.appendingPathComponent("dotfiles.json")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: target)
+        let backup = file.appendingPathExtension("awake-backup")
+        let old = Data(#"{"theme":"old"}"#.utf8)
+        let current = Data(#"{"theme":"recent"}"#.utf8)
+        try old.write(to: backup)
+        try current.write(to: target)
+        let failing = HookIntegrationManager(fileManager: WriteFailure(), homeURL: directoryURL)
+        XCTAssertThrowsError(try failing.mergeHookConfiguration(for: .claude, bridgeURL: failing.bridgeDestinationURL))
+        XCTAssertEqual(try Data(contentsOf: file), current)
+        XCTAssertEqual(try Data(contentsOf: backup), old)
+        let manager = HookIntegrationManager(homeURL: directoryURL)
+        try manager.mergeHookConfiguration(for: .claude, bridgeURL: manager.bridgeDestinationURL)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: file.path), target.path)
+        let updated = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: target)) as? [String: Any])
+        XCTAssertEqual(updated["theme"] as? String, "recent")
+        XCTAssertTrue(manager.configurationMatchesInstallation(for: .claude))
+        XCTAssertEqual(try Data(contentsOf: backup), old)
+    }
+
+    @MainActor
+    func testHookRepairsRequireTerminalEventsAndPreserveOtherCommands() throws {
+        let manager = HookIntegrationManager(homeURL: directoryURL)
+        let file = directoryURL.appendingPathComponent(".codex/hooks.json")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let commands = ["other-tool --owner pmgwork.awake-extra", "other-tool --owner pmgwork.awake",
+                        "'/old/Awake/bin/AwakeHookBridge' --provider codex --owner pmgwork.awake-extra"]
+        let handlers = commands.map { ["type": "command", "command": $0] }
+        let other = ["hooks": ["Stop": [["hooks": handlers]]]]
+        try JSONSerialization.data(withJSONObject: other).write(to: file)
+        manager.refreshStatuses()
+        XCTAssertEqual(manager.status(for: .codex), .unlinked)
+        try manager.mergeHookConfiguration(for: .codex, bridgeURL: manager.bridgeDestinationURL)
+        XCTAssertTrue(manager.configurationMatchesInstallation(for: .codex))
+        var root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        var hooks = try XCTUnwrap(root["hooks"] as? [String: Any])
+        hooks.removeValue(forKey: "SessionEnd")
+        root["hooks"] = hooks
+        try JSONSerialization.data(withJSONObject: root).write(to: file)
+        XCTAssertFalse(manager.configurationMatchesInstallation(for: .codex))
+        manager.refreshStatuses()
+        XCTAssertEqual(manager.status(for: .codex), .needsRepair)
+        try manager.mergeHookConfiguration(for: .codex, bridgeURL: manager.bridgeDestinationURL)
+        try manager.removeOwnedHooks(for: .codex)
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? NSDictionary, other as NSDictionary)
     }
 
     @MainActor

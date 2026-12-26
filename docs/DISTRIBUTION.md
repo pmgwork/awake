@@ -72,13 +72,13 @@
    - `scripts/package.sh <version>` の実行（`--skip-build` で省略可）
    - annotated タグ `v0.2.0` の作成と push
    - draft Release（名前 `Awake v0.2.0`）に `Awake-0.2.0.zip` と
-     `appcast.xml`（両方必須）、あれば `.dmg` と `.sha256` も添付。
-     `dist/release-notes-v0.2.0.md` があれば SHA256 を追記して Notes に使う
+     `appcast.xml`（両方必須）、あれば `.dmg` と `.sha256` も添付。下書きの作成時、公開前、フィードの生成時に ZIP のファイル名とバイト数を `appcast.xml` と照合する。
+     `dist/release-notes-v0.2.0.md` とチェックサムがあれば SHA256 を追記して Notes に使う。既存の下書きでファイルを差し替える場合は GitHub 上の説明を残し、SHA256 の欄だけを更新する。
    - `--publish` で `--draft=false --latest` を実行し、**stable** として公開
      （draft は配信対象外、pre-release はベータ用フィードのみへ配信。
      公開前に必須アセットの有無も確認し、公開後に更新フィードの生成を要求する）
 
-   実行内容だけ確認したい場合は `--dry-run` を使う。
+   実行内容だけ確認したい場合は `--dry-run` を使う。`git fetch` は実行せず、ローカルに保存済みのリモート追跡ブランチと比較する。`dist/` 内のファイルやリリースは変更しない。
 
    手動で行う場合: タグ `v0.2.0` をpushし、Release名 `Awake v0.2.0`、Notesに
    変更点（**英語**）とSHA256を記載。添付は zip と `appcast.xml` が必須、

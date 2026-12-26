@@ -6,7 +6,7 @@
 import Foundation
 
 /// The Low Power Mode setting of each power source, as `pmset -g custom`
-/// reports it. `nil` means the Mac has no such power source.
+/// reports it. A missing source may also be a partial reading.
 nonisolated struct LowPowerModeState: Codable, Equatable, Sendable {
     /// "lowpowermode", or "powermode" on Macs that also offer High Power Mode.
     /// In both, 1 means Low Power Mode.
@@ -54,6 +54,21 @@ nonisolated struct LowPowerModeState: Codable, Equatable, Sendable {
             ac: restored(ac, current.ac)
         )
         return restoration.battery == nil && restoration.ac == nil ? nil : restoration
+    }
+
+    /// A saved value that Awake changed cannot be discarded just because
+    /// this particular pmset sample omits the source or uses another key.
+    func unverifiedSources(in current: LowPowerModeState) -> LowPowerModeState? {
+        func pending(_ saved: Int?, _ now: Int?) -> Int? {
+            guard saved != Self.lowPowerValue, key != current.key || now == nil else { return nil }
+            return saved
+        }
+        let pendingState = LowPowerModeState(
+            key: key,
+            battery: pending(battery, current.battery),
+            ac: pending(ac, current.ac)
+        )
+        return pendingState.battery == nil && pendingState.ac == nil ? nil : pendingState
     }
 
     static func parse(pmsetCustomOutput output: String) -> LowPowerModeState? {

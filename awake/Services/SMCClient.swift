@@ -315,22 +315,6 @@ public nonisolated final class SMCClient: @unchecked Sendable {
         }
     }
 
-    func setAllFans(targetFraction: Float) -> Bool {
-        let count = getFanCount()
-        var ok = true
-        let targetFans = count > 0 ? count : 2
-
-        for i in 0..<targetFans {
-            let maxRPM = Float(getFanMaxRPM(fanIndex: i) ?? 6000) * targetFraction
-            let mOk = setFanManualMode(fanIndex: i, manual: true)
-            let sOk = setFanTargetRPM(fanIndex: i, rpm: maxRPM)
-            if !mOk || !sOk {
-                ok = false
-            }
-        }
-        return ok
-    }
-
     public func setAllFansAuto() -> Bool {
         let count = getFanCount()
         var ok = true

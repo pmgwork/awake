@@ -173,6 +173,9 @@ public final class FanController: ObservableObject {
     }
 
     public func prepareForHelperRemoval() async -> Bool {
+        // An already idle controller won't consume the one-shot permission.
+        // Never let it carry over to a later automatic or CLI stop.
+        defer { restorePromptAllowed = false }
         restoreAuto(force: true)
         let deadline = Date().addingTimeInterval(60)
         while modeInFlight != nil, Date() < deadline {

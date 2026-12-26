@@ -89,15 +89,33 @@ final class SMCHelperTests: XCTestCase {
             providingSourceType: kIOPSBatteryPowerValue as String,
             descriptions: [internalBattery, ups]
         )
-        XCTAssertFalse(laptopWithUPS.isOnACPower)
+        XCTAssertEqual(laptopWithUPS.isOnACPower, false)
         XCTAssertEqual(laptopWithUPS.batteryLevel, 42)
 
         let desktopWithUPS = PowerMonitor.parsePowerSources(
             providingSourceType: kIOPSACPowerValue as String,
             descriptions: [ups]
         )
-        XCTAssertTrue(desktopWithUPS.isOnACPower)
+        XCTAssertEqual(desktopWithUPS.isOnACPower, true)
         XCTAssertNil(desktopWithUPS.batteryLevel)
+    }
+
+    @MainActor
+    func testPowerSamplesKeepLastKnownFieldsAcrossTemporaryGaps() {
+        let monitor = PowerMonitor(monitoring: false)
+        monitor.apply(isOnACPower: false, batteryLevel: 9)
+        let missing = PowerMonitor.parsePowerSources(providingSourceType: nil, descriptions: [])
+        monitor.apply(isOnACPower: missing.isOnACPower, batteryLevel: missing.batteryLevel)
+        XCTAssertFalse(monitor.isOnACPower)
+        XCTAssertEqual(monitor.batteryLevel, 9)
+
+        let acOnly = PowerMonitor.parsePowerSources(providingSourceType: kIOPSACPowerValue as String, descriptions: [])
+        monitor.apply(isOnACPower: acOnly.isOnACPower, batteryLevel: acOnly.batteryLevel)
+        XCTAssertTrue(monitor.isOnACPower)
+        XCTAssertEqual(monitor.batteryLevel, 9)
+        monitor.apply(isOnACPower: false, batteryLevel: 25)
+        XCTAssertFalse(monitor.isOnACPower)
+        XCTAssertEqual(monitor.batteryLevel, 25)
     }
 
     /// The main thread must never launch the privileged helper: `waitUntilExit()`
@@ -119,6 +137,24 @@ final class SMCHelperTests: XCTestCase {
 
 @MainActor
 final class ClosedDisplayModeManagerTests: XCTestCase {
+    func testStartupRecoveryWarnsOnlyForUnresolvedSleepMarker() async throws {
+        let marker = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: marker) }
+        let manager = ClosedDisplayModeManager(
+            helperURL: URL(fileURLWithPath: "/usr/bin/false"),
+            helperCheck: { true },
+            sleepMarkerPath: marker.path
+        )
+        await manager.recoverSleepSettingIfNeeded()
+        XCTAssertNil(manager.lastError)
+        try Data("1234\n".utf8).write(to: marker)
+        await manager.recoverSleepSettingIfNeeded()
+        manager.update(sessionActive: false, enabled: true)
+        XCTAssertEqual(manager.lastError, L10n.string("Couldn't restore normal sleep when the lid closes."))
+        let canRemove = await manager.prepareForHelperRemoval()
+        XCTAssertFalse(canRemove)
+    }
+
     func testMissingAuthorizationDoesNotLaunchHelper() async throws {
         let manager = ClosedDisplayModeManager(
             helperURL: URL(fileURLWithPath: "/does-not-exist"),
@@ -163,6 +199,7 @@ final class ClosedDisplayModeManagerTests: XCTestCase {
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: started.path))
         XCTAssertNil(manager.lastError)
+        XCTAssertFalse(manager.isLidProtected, "The helper is ready but has not yet confirmed protection.")
         manager.update(sessionActive: false, enabled: true)
         for _ in 0..<100 {
             if FileManager.default.fileExists(atPath: stopped.path) { break }
@@ -254,12 +291,18 @@ final class ClosedDisplayModeManagerTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let script = directory.appendingPathComponent("helper")
         let protect = directory.appendingPathComponent("protect")
+        let opening = directory.appendingPathComponent("opening")
+        let restored = directory.appendingPathComponent("restored")
         try """
         #!/bin/sh
         echo ready
         echo unprotected
         while [ ! -e '\(protect.path)' ]; do /bin/sleep 0.02; done
         echo protected
+        while [ ! -e '\(opening.path)' ]; do /bin/sleep 0.02; done
+        echo restore-failed
+        while [ ! -e '\(restored.path)' ]; do /bin/sleep 0.02; done
+        echo open
         read line
         """.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
@@ -272,8 +315,24 @@ final class ClosedDisplayModeManagerTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertEqual(manager.lastError, failure)
+        XCTAssertFalse(manager.isLidProtected)
 
         FileManager.default.createFile(atPath: protect.path, contents: nil)
+        for _ in 0..<100 {
+            if manager.lastError == nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(manager.lastError)
+        XCTAssertTrue(manager.isLidProtected)
+        FileManager.default.createFile(atPath: opening.path, contents: nil)
+        let warning = L10n.string("Couldn't restore normal sleep when the lid closes.")
+        for _ in 0..<100 {
+            if manager.lastError == warning { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(manager.lastError, warning)
+        XCTAssertFalse(manager.isLidProtected)
+        FileManager.default.createFile(atPath: restored.path, contents: nil)
         for _ in 0..<100 {
             if manager.lastError == nil { break }
             try await Task.sleep(for: .milliseconds(10))

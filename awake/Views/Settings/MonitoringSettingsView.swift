@@ -104,6 +104,11 @@ struct MonitoringSettingsView: View {
                 afterEffects.link()
                 settings.enabledRenderApps.insert(.afterEffects)
             }
+            if !settings.enabledRenderApps.contains(.afterEffects) {
+                Button(L10n.string("Monitor aerender Only")) {
+                    settings.enabledRenderApps.insert(.afterEffects)
+                }
+            }
             Button(L10n.string("Cancel"), role: .cancel) { }
         } message: {
             Text(L10n.string("Awake connects to Adobe After Effects through macOS Automation. Allow Automation access and enable Allow Scripts to Write Files and Access Network in Adobe After Effects. Your project is not saved or changed."))
@@ -171,7 +176,7 @@ struct MonitoringSettingsView: View {
         let provider = agent.provider!
         let status = integrationManager.status(for: provider)
         let toolInstalled = integrationManager.isToolInstalled(provider)
-        let canMonitor = toolInstalled && (status == .linked || status == .unverified)
+        let canMonitor = toolInstalled && status.allowsMonitoring
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(provider.displayName)
@@ -242,7 +247,7 @@ struct MonitoringSettingsView: View {
                 if app == .afterEffects, let error = afterEffects.lastError {
                     Text(error).font(.callout).foregroundStyle(.orange)
                 } else if app == .afterEffects && !afterEffects.isLinked {
-                    Text(L10n.string("Link to monitor the render queue."))
+                    Text(L10n.string("aerender works without linking. Link to monitor the render queue."))
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 if app == .blender && blenderStatus == .needsRepair {
@@ -278,7 +283,7 @@ struct MonitoringSettingsView: View {
             Toggle(L10n.format("Monitor %@", app.displayName), isOn: Binding(
                 get: {
                     settings.enabledRenderApps.contains(app)
-                        && app.canMonitor(afterEffectsLinked: afterEffects.isLinked, blenderLinked: blenderStatus.allowsMonitoring)
+                        && app.canMonitor(blenderLinked: blenderStatus.allowsMonitoring)
                 },
                 set: { enabled in
                     if app == .afterEffects && enabled && !afterEffects.isLinked {

@@ -53,6 +53,19 @@ final class JSONCTextEditorTests: XCTestCase {
         XCTAssertEqual(JSONCTextEditor.applying([("missing", nil)], to: text), text)
     }
 
+    func testOpenCodeCRLFCommentsAndTrailingCommasSurvivePluginEdits() throws {
+        let input = "{\r\n  // keep\r\n  \"theme\": \"dark\", // last\r\n}\r\n"
+        let linked = try XCTUnwrap(JSONCTextEditor.applying([("plugin", ["a"])], to: input))
+        XCTAssertFalse(linked.replacingOccurrences(of: "\r\n", with: "").contains("\n"))
+        let json = Data(HookIntegrationManager.stripJSONC(linked).utf8)
+        let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: json) as? [String: Any])
+        XCTAssertEqual(parsed["theme"] as? String, "dark")
+        XCTAssertEqual(parsed["plugin"] as? [String], ["a"])
+        let removed = try XCTUnwrap(JSONCTextEditor.applying([("plugin", nil)], to: linked))
+        XCTAssertTrue(removed.contains("// keep\r\n"))
+        XCTAssertTrue(removed.contains("// last\r\n"))
+    }
+
     func testNestedKeysAndStringsAreNotMatched() throws {
         let text = "{\"nested\": {\"plugin\": [1]}, \"s\": \"{\\\"plugin\\\": //\"}"
         let edited = try XCTUnwrap(JSONCTextEditor.applying([("plugin", [2])], to: text))

@@ -104,7 +104,8 @@ nonisolated enum BlenderRenderIntegration {
         let files = scriptFiles(in: blenderDirectory, fileManager: fileManager)
         let contents = files.map { try? Data(contentsOf: $0) }
         guard contents.contains(where: { $0.map(isOwned) == true }) else { return .unlinked }
-        return contents.allSatisfy { $0.map(isOwned) == true } ? .linked : .needsRepair
+        let expected = Data(script(signalDirectory: signalDirectory).utf8)
+        return contents.allSatisfy { $0 == expected } ? .linked : .needsRepair
     }
 
     /// Explicit linking only; monitoring never adds or removes scripts.

@@ -35,10 +35,9 @@ public final class LidMonitor: ObservableObject {
 
     public func checkLidState() {
         let rootDomain = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
-        guard rootDomain != 0 else {
-            setLidClosed(false)
-            return
-        }
+        // Keep the last reading during an IOKit interruption. Desktops
+        // without a clamshell property retain the initial open state.
+        guard rootDomain != 0 else { return }
         defer { IOObjectRelease(rootDomain) }
 
         if let property = IORegistryEntryCreateCFProperty(
@@ -48,9 +47,6 @@ public final class LidMonitor: ObservableObject {
             0
         )?.takeRetainedValue() as? Bool {
             setLidClosed(property)
-        } else {
-            // Desktops (Mac Studio / Mac mini / iMac / Mac Pro) do not have AppleClamshellState
-            setLidClosed(false)
         }
     }
 

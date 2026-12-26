@@ -17,7 +17,8 @@ public final class PowerMonitor: ObservableObject {
     private var runLoopSource: CFRunLoopSource?
     private var pollingTimer: Timer?
 
-    private init() {
+    init(monitoring: Bool = true) {
+        guard monitoring else { return }
         updatePowerState()
         setupPowerNotification()
         startPolling()
@@ -33,8 +34,7 @@ public final class PowerMonitor: ObservableObject {
     public func updatePowerState() {
         guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
               let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] else {
-            // Desktops without battery default to AC
-            apply(isOnACPower: true, batteryLevel: nil)
+            // No new evidence about either the source or the charge.
             return
         }
 
@@ -51,7 +51,7 @@ public final class PowerMonitor: ObservableObject {
     nonisolated static func parsePowerSources(
         providingSourceType: String?,
         descriptions: [[String: Any]]
-    ) -> (isOnACPower: Bool, batteryLevel: Int?) {
+    ) -> (isOnACPower: Bool?, batteryLevel: Int?) {
         let internalBatteries = descriptions.filter {
             ($0[kIOPSTypeKey as String] as? String) == (kIOPSInternalBatteryType as String)
         }
@@ -68,33 +68,30 @@ public final class PowerMonitor: ObservableObject {
         var batteryPct: Int? = nil
 
         for desc in targetDescriptions {
-            if let powerSourceState = desc[kIOPSPowerSourceStateKey as String] as? String {
-                isAC = (powerSourceState == (kIOPSACPowerValue as String))
+            if let source = acPower(desc[kIOPSPowerSourceStateKey as String] as? String) {
+                isAC = source
             }
             if let currentCapacity = desc[kIOPSCurrentCapacityKey as String] as? Int,
                let maxCapacity = desc[kIOPSMaxCapacityKey as String] as? Int,
-               maxCapacity > 0 {
+               maxCapacity > 0, (0...maxCapacity).contains(currentCapacity) {
                 batteryPct = Int((Double(currentCapacity) / Double(maxCapacity)) * 100.0)
             }
         }
 
-        let resolvedIsAC: Bool
-        if let isAC {
-            resolvedIsAC = isAC
-        } else if let providingSourceType {
-            resolvedIsAC = providingSourceType != (kIOPSBatteryPowerValue as String)
-        } else {
-            // Desktops without a battery default to AC.
-            resolvedIsAC = true
-        }
-
-        return (resolvedIsAC, batteryPct)
+        return (isAC ?? acPower(providingSourceType), batteryPct)
     }
 
-    // @Published fires on every assignment, and this runs on a 3 s poll.
-    private func apply(isOnACPower: Bool, batteryLevel: Int?) {
-        if self.isOnACPower != isOnACPower { self.isOnACPower = isOnACPower }
-        if self.batteryLevel != batteryLevel { self.batteryLevel = batteryLevel }
+    private nonisolated static func acPower(_ source: String?) -> Bool? {
+        if source == kIOPSACPowerValue as String { return true }
+        if source == kIOPSBatteryPowerValue as String { return false }
+        return nil
+    }
+
+    // IOKit may omit either field during a power transition. Keep each
+    // last valid value independently. Desktops start on AC with no charge.
+    func apply(isOnACPower: Bool?, batteryLevel: Int?) {
+        if let isOnACPower, self.isOnACPower != isOnACPower { self.isOnACPower = isOnACPower }
+        if let batteryLevel, self.batteryLevel != batteryLevel { self.batteryLevel = batteryLevel }
     }
 
     private func setupPowerNotification() {

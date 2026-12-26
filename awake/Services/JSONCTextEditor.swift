@@ -85,7 +85,9 @@ nonisolated struct JSONCTextEditor {
             let member = members[index]
             bytes.replaceSubrange(member.valueStart..<member.valueEnd, with: Array(encodedValue))
         } else {
-            var inserted = Array("\n  ".utf8) + Array(encodedKey) + Array(": ".utf8) + Array(encodedValue)
+            let newline = bytes.firstIndex(of: 0x0A).map { $0 > 0 && bytes[$0 - 1] == 0x0D } == true
+                ? "\r\n" : "\n"
+            var inserted = Array((newline + "  ").utf8) + Array(encodedKey) + Array(": ".utf8) + Array(encodedValue)
             if !members.isEmpty { inserted += Array(",".utf8) }
             bytes.insert(contentsOf: inserted, at: rootOpen + 1)
         }
@@ -140,7 +142,7 @@ nonisolated struct JSONCTextEditor {
                 index += 1
             } else if byte == UInt8(ascii: "/"), index + 1 < bytes.count, bytes[index + 1] == UInt8(ascii: "/") {
                 index += 2
-                while index < bytes.count, bytes[index] != 0x0A { index += 1 }
+                while index < bytes.count, bytes[index] != 0x0A, bytes[index] != 0x0D { index += 1 }
             } else if byte == UInt8(ascii: "/"), index + 1 < bytes.count, bytes[index + 1] == UInt8(ascii: "*") {
                 index += 2
                 while index < bytes.count,

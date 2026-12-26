@@ -82,7 +82,7 @@ final class CLIService {
                 return snapshot(error: CLIProtocol.invalidArguments)
             }
         case "cooling.start", "cooling.mode":
-            ensureHelperStateIfNeeded()
+            let helperReady = SMCHelper.shared.ensureHelperInstallStateChecked()
             // Keep a failed start from replacing a running cooling session or its settings.
             coordinator.evaluateState()
             let mode: CoolingMode
@@ -93,7 +93,7 @@ final class CLIService {
             } else {
                 mode = settings.coolingMode == .timed ? .timed : .forced
             }
-            if request.command == "cooling.start" && !coordinator.canStartCooling(mode) {
+            if request.command == "cooling.start" && (!helperReady || !coordinator.canStartCooling(mode)) {
                 return snapshot(error: coolingUnavailableReason())
             }
             if request.command == "cooling.mode" {
@@ -111,22 +111,19 @@ final class CLIService {
                 coordinator.stopManualCooling()
             }
         case "cooling.auto":
-            ensureHelperStateIfNeeded()
+            let helperReady = SMCHelper.shared.ensureHelperInstallStateChecked()
             coordinator.evaluateState()
             let enabled = request.enabled == true
+            if enabled && (!helperReady || !coordinator.canStartCooling(.whileKeepAwakeIsOn)) {
+                return snapshot(error: coolingUnavailableReason())
+            }
             switch request.condition {
             case "awake":
-                if enabled && !coordinator.canStartCooling(.whileKeepAwakeIsOn) {
-                    return snapshot(error: coolingUnavailableReason())
-                }
                 coordinator.setAutomaticCoolingEnabled(enabled)
                 if enabled && !settings.automaticCoolingEnabled {
                     return snapshot(error: coolingUnavailableReason())
                 }
             case "render":
-                if enabled && !coordinator.canStartCooling(.whileKeepAwakeIsOn) {
-                    return snapshot(error: coolingUnavailableReason())
-                }
                 coordinator.setRenderCoolingEnabled(enabled)
                 if enabled && !settings.renderCoolingEnabled {
                     return snapshot(error: coolingUnavailableReason())
@@ -135,9 +132,9 @@ final class CLIService {
                 return snapshot(error: CLIProtocol.invalidArguments)
             }
         case "cooling.speed":
-            ensureHelperStateIfNeeded()
+            let helperReady = SMCHelper.shared.ensureHelperInstallStateChecked()
             coordinator.evaluateState()
-            guard coordinator.isFanHelperInstalled else {
+            guard helperReady && coordinator.isFanHelperInstalled else {
                 return snapshot(error: "Cooling requires the helper. Install it in Settings → Permissions.")
             }
             guard let speed = FanMode.allCases.first(where: { $0.percent == request.speed }) else {
@@ -147,17 +144,11 @@ final class CLIService {
             else { settings.manualCoolingFanMode = speed }
             coordinator.evaluateState()
         case "status", "cooling.status":
-            ensureHelperStateIfNeeded()
+            SMCHelper.shared.ensureHelperInstallStateChecked()
             coordinator.evaluateState()
         default: return snapshot(error: "Unknown command.")
         }
         return snapshot()
-    }
-
-    private func ensureHelperStateIfNeeded() {
-        if !SMCHelper.shared.hasCheckedHelperInstallState {
-            SMCHelper.shared.ensureHelperInstallStateChecked()
-        }
     }
 
     private func keepAwakeMode(_ name: String) -> KeepAwakeModeType {
@@ -190,7 +181,7 @@ final class CLIService {
             success: error == nil, error: error, active: coordinator.isActive,
             mode: Self.modeName(settings.selectedMode),
             remainingSeconds: remaining, timerEndsAt: coordinator.timerEndDate,
-            sleepPreventionHealth: coordinator.sleepManager.health.rawValue,
+            sleepPreventionHealth: coordinator.sleepPreventionHealth.rawValue,
             cooling: CLICoolingStatus(
                 mode: coolingMode, armed: settings.coolingArmed || settings.automaticCoolingEnabled || settings.renderCoolingEnabled, active: coordinator.isForcedCoolingActive,
                 available: coordinator.canUseForcedCooling, helperInstalled: coordinator.isFanHelperInstalled,

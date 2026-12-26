@@ -37,8 +37,11 @@ public final class RenderMonitor: ObservableObject {
     public func startMonitoring() {
         guard timer == nil else { return }
         generation += 1
-        timer = Timer.scheduledTimer(withTimeInterval: Self.sampleInterval, repeats: true) { _ in
-            Task { @MainActor in RenderMonitor.shared.sample() }
+        timer = Timer.scheduledTimer(withTimeInterval: Self.sampleInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.timer != nil else { return }
+                self.sample()
+            }
         }
         AfterEffectsRenderIntegration.shared.setEnabled(enabledApps.contains(.afterEffects))
         sample()
@@ -71,20 +74,19 @@ public final class RenderMonitor: ObservableObject {
     }
 
     private func sample() {
-        AfterEffectsRenderIntegration.shared.refresh()
-        let aeRendering = enabledApps.contains(.afterEffects) && AfterEffectsRenderIntegration.shared.hasActiveRender
+        let integration = AfterEffectsRenderIntegration.shared
+        integration.refresh()
+        let aeRendering = enabledApps.contains(.afterEffects) && integration.isLinked && integration.hasActiveRender
         let generation = self.generation
         let selected = enabledApps
-        let aeLinked = AfterEffectsRenderIntegration.shared.isLinked
-        queue.async {
+        queue.async { [weak self] in
             let monitored = selected.filter {
-                $0.canMonitor(afterEffectsLinked: aeLinked, blenderLinked: BlenderRenderIntegration.status().allowsMonitoring)
+                $0.canMonitor(blenderLinked: BlenderRenderIntegration.status().allowsMonitoring)
             }
             let sample = RenderProcessSampler.sample(apps: monitored)
-            Task { @MainActor in
-                let monitor = RenderMonitor.shared
-                guard monitor.generation == generation else { return }
-                monitor.consume(sample, monitored: monitored, aeRendering: aeRendering)
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == generation else { return }
+                self.consume(sample, monitored: monitored, aeRendering: aeRendering && integration.isLinked)
             }
         }
     }
@@ -131,12 +133,10 @@ public enum RenderApp: String, CaseIterable, Identifiable, Sendable {
 
     public var id: String { rawValue }
 
-    nonisolated func canMonitor(afterEffectsLinked: Bool, blenderLinked: @autoclosure () -> Bool) -> Bool {
-        switch self {
-        case .afterEffects: return afterEffectsLinked
-        case .blender: return blenderLinked()
-        case .houdini, .mediaEncoder: return true
-        }
+    // aerender is a dedicated process and needs no Automation permission.
+    // Linking After Effects adds only the in-app queue signal.
+    nonisolated func canMonitor(blenderLinked: @autoclosure () -> Bool) -> Bool {
+        self != .blender || blenderLinked()
     }
 
     /// Product names, which are not translated.

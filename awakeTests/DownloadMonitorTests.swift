@@ -76,6 +76,25 @@ final class DownloadMonitorTests: XCTestCase {
         XCTAssertEqual(DownloadMonitor.partialDownloadNames(in: folder), ["archive.zip.download", "fresh.crdownload"])
     }
 
+    func testSafariActivityRequiresAVisibleRecentFileAndIgnoresFutureDates() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let bundle = root.appendingPathComponent("archive.download")
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let now = Date()
+        try Data().write(to: bundle.appendingPathComponent(".DS_Store"))
+        for url in [root.appendingPathComponent("clock.part"), bundle.appendingPathComponent("future")] {
+            try Data().write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(3600)], ofItemAtPath: url.path)
+        }
+        XCTAssertEqual(DownloadMonitor.partialDownloadNames(in: root, now: now.addingTimeInterval(1)), [])
+        let file = bundle.appendingPathComponent("archive")
+        try Data().write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-10)], ofItemAtPath: file.path)
+        XCTAssertEqual(DownloadMonitor.partialDownloadNames(in: root, now: now), ["archive.download"])
+        XCTAssertEqual(DownloadMonitor.partialDownloadNames(in: root, now: now.addingTimeInterval(600)), [])
+    }
+
     @MainActor
     private func waitUntil(_ condition: () -> Bool) async {
         let deadline = Date().addingTimeInterval(5)

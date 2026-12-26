@@ -94,8 +94,8 @@ final class LowPowerModeManagerTests: XCTestCase {
     private var stopped: URL { directory.appendingPathComponent("stopped") }
     private var failSet: URL { directory.appendingPathComponent("fail-set") }
 
-    /// A helper that records each invocation and holds until stdin closes.
-    private func makeHelper() throws -> URL {
+    /// Records each invocation. Normally it holds until stdin closes.
+    private func makeHelper(exitAfterReady: Bool = false) throws -> URL {
         let script = directory.appendingPathComponent("helper")
         try """
         #!/bin/sh
@@ -103,6 +103,7 @@ final class LowPowerModeManagerTests: XCTestCase {
         test "$1" = "set-lowpower" && test -e '\(failSet.path)' && exit 9
         test "$1" = "hold-lowpower" || exit 0
         echo ready
+        \(exitAfterReady ? "exit 0" : "")
         read line
         touch '\(stopped.path)'
         """.write(to: script, atomically: true, encoding: .utf8)
@@ -223,6 +224,80 @@ final class LowPowerModeManagerTests: XCTestCase {
         await manager.restoreSavedStateIfNeeded()
         XCTAssertEqual(recordedInvocations(), [])
         XCTAssertNil(defaults.data(forKey: "pmgwork.awake.lowPowerModeSavedState"))
+    }
+
+    func testStartupRecoveryRestoresOnlyKnownSourcesAndKeepsTheRest() async throws {
+        let key = "pmgwork.awake.lowPowerModeSavedState"
+        let saved = LowPowerModeState(key: "powermode", battery: 0, ac: 2)
+        defaults.set(try JSONEncoder().encode(saved), forKey: key)
+        var current: LowPowerModeState?
+        let manager = LowPowerModeManager(
+            helperURL: try makeHelper(), helperCheck: { true }, readState: { current }, defaults: defaults
+        )
+        await manager.restoreSavedStateIfNeeded()
+        manager.update(requested: false)
+        XCTAssertNotNil(manager.lastError)
+        current = LowPowerModeState(key: "powermode", battery: nil, ac: 1)
+        await manager.restoreSavedStateIfNeeded()
+        XCTAssertEqual(recordedInvocations(), ["set-lowpower powermode - 2"])
+        let pending = try JSONDecoder().decode(LowPowerModeState.self, from: XCTUnwrap(defaults.data(forKey: key)))
+        XCTAssertEqual(pending, LowPowerModeState(key: "powermode", battery: 0, ac: nil))
+        current = LowPowerModeState(key: "lowpowermode", battery: 0, ac: 0)
+        let unsafe = await manager.prepareForHelperRemoval()
+        XCTAssertFalse(unsafe)
+        XCTAssertNotNil(manager.lastError)
+        current = LowPowerModeState(key: "powermode", battery: 1, ac: 1)
+        let safe = await manager.prepareForHelperRemoval()
+        XCTAssertTrue(safe)
+        XCTAssertNil(manager.lastError)
+        XCTAssertEqual(recordedInvocations(), ["set-lowpower powermode - 2", "set-lowpower powermode 0 -"])
+    }
+
+    func testUnexpectedCleanExitReportsLostLowPowerMode() async throws {
+        let manager = LowPowerModeManager(
+            helperURL: try makeHelper(exitAfterReady: true), helperCheck: { true },
+            readState: { LowPowerModeState(key: "powermode", battery: 0, ac: 2) }, defaults: defaults
+        )
+        manager.update(requested: true)
+        try await waitUntil { manager.lastError != nil }
+        manager.update(requested: true)
+        XCTAssertEqual(manager.lastError, L10n.string("Couldn't turn on Low Power Mode."))
+        manager.update(requested: false)
+        XCTAssertNil(manager.lastError)
+    }
+
+    func testUnexpectedCleanExitWithIncompleteReadingKeepsUnverifiedSource() async throws {
+        let key = "pmgwork.awake.lowPowerModeSavedState"
+        let original = LowPowerModeState(key: "powermode", battery: 0, ac: 2)
+        var current = original
+        let manager = LowPowerModeManager(
+            helperURL: try makeHelper(exitAfterReady: true), helperCheck: { true },
+            readState: {
+                defer { current.battery = nil }
+                return current
+            },
+            defaults: defaults
+        )
+        let warning = L10n.string("Couldn't restore the previous Low Power Mode setting.")
+        let recovered = expectation(description: "Immediate retry checks the previously missing power source")
+        // Polling can miss a completed restoration still being treated as in flight.
+        let observation = manager.$lastError.first(where: { $0 == warning }).sink { _ in
+            Task { @MainActor in
+                manager.update(requested: false)
+                XCTAssertEqual(manager.lastError, warning)
+                let pending = self.defaults.data(forKey: key)
+                    .flatMap { try? JSONDecoder().decode(LowPowerModeState.self, from: $0) }
+                XCTAssertEqual(pending, LowPowerModeState(key: "powermode", battery: 0, ac: nil))
+                current = original
+                let safe = await manager.prepareForHelperRemoval()
+                XCTAssertTrue(safe)
+                XCTAssertNil(manager.lastError)
+                recovered.fulfill()
+            }
+        }
+        manager.update(requested: true)
+        await fulfillment(of: [recovered], timeout: 3)
+        observation.cancel()
     }
 
     func testRetryIfNeededStartsPendingRequestAfterHelperBecomesAvailable() async throws {

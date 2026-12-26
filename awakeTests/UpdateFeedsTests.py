@@ -14,7 +14,8 @@ REPO = "PMGWork/awake"
 
 def release(tag, prerelease=False, draft=False):
     return dict(tag_name=tag, prerelease=prerelease, draft=draft,
-                published_at="2026-10-12T00:00:00Z", assets=[dict(name="appcast.xml")])
+                published_at="2026-10-12T00:00:00Z",
+                assets=[dict(name="appcast.xml"), dict(name=f"Awake-{tag[1:]}.zip", size=12345)])
 
 
 def appcast(tag):
@@ -107,6 +108,15 @@ class UpdateFeedsTests(unittest.TestCase):
     def test_empty_feed_is_rejected(self):
         with self.assertRaises(ValueError):
             self.build([])
+
+    def test_zip_must_match_name_and_length_on_every_channel(self):
+        for override in [None, dict(name="Awake-0x6x0-betaX1.zip", size=12345),
+                         dict(name="Awake-0.6.0-beta.1.zip", size=1)]:
+            with self.subTest(asset=override):
+                beta = release("v0.6.0-beta.1", True)
+                beta["assets"] = [dict(name="appcast.xml")] + ([override] if override else [])
+                with self.assertRaises(ValueError):
+                    self.build([release("v0.5.0"), beta])
 
 
 if __name__ == "__main__":

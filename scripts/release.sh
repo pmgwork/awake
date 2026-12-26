@@ -85,6 +85,11 @@ SHA="$DIST_DIR/Awake-$VERSION.sha256"
 
 cd "$PROJECT_DIR"
 
+if [ "$DRY_RUN" = 1 ]; then
+    # Even a read-only git status may otherwise refresh the index on disk.
+    export GIT_OPTIONAL_LOCKS=0
+fi
+
 # --- Tooling / repository ----------------------------------------------------
 command -v gh >/dev/null 2>&1 || die "GitHub CLI (gh) is not installed: https://cli.github.com"
 gh auth status >/dev/null 2>&1 || die "gh is not authenticated; run 'gh auth login' once."
@@ -112,8 +117,10 @@ release_is_draft() {
 }
 
 check_appcast() {
+    candidate="$1"
+    shift
     python3 "$PROJECT_DIR/scripts/generate-update-feeds.py" \
-        --repository "$REPO" --tag "$TAG" --check-appcast "$1"
+        --repository "$REPO" --tag "$TAG" --check-appcast "$candidate" "$@"
 }
 
 # --- Publish mode ------------------------------------------------------------
@@ -122,18 +129,15 @@ if [ "$MODE" = "publish" ]; then
     release_is_draft || die "$TAG is already published."
 
     release_id="$(release_id_for_tag)"
-    for required in "Awake-$VERSION.zip" "appcast.xml"; do
-        gh api "repos/$REPO/releases/$release_id" --jq '.assets[].name' \
-            | grep -qx "$required" \
-            || die "draft $TAG has no $required asset; re-run scripts/release.sh $VERSION."
-    done
     # Publishing an appcast for another version would make the feed
     # regeneration fail after the release is already public.
     CHECK_DIR="$(mktemp -d)"
     trap 'rm -rf "$CHECK_DIR"' EXIT
+    gh api "repos/$REPO/releases/$release_id" > "$CHECK_DIR/draft.json" \
+        || die "could not read the assets attached to draft $TAG."
     gh release download "$TAG" --repo "$REPO" --pattern appcast.xml --dir "$CHECK_DIR" \
         || die "could not download appcast.xml from draft $TAG."
-    check_appcast "$CHECK_DIR/appcast.xml" \
+    check_appcast "$CHECK_DIR/appcast.xml" --release-json "$CHECK_DIR/draft.json" \
         || die "the appcast.xml attached to draft $TAG has no signed $VERSION update; re-run scripts/release.sh $VERSION."
 
     if [ "$IS_PRERELEASE" = true ]; then
@@ -159,7 +163,7 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
     die "the working tree has uncommitted changes; commit them first."
 fi
 
-git fetch origin --quiet --tags
+run git fetch origin --quiet --tags
 if [ "$(git rev-parse HEAD)" != "$(git rev-parse "origin/$RELEASE_BRANCH")" ]; then
     die "HEAD is not origin/$RELEASE_BRANCH; pull or merge first so the tag lands on the released commit."
 fi
@@ -169,7 +173,8 @@ if [ -n "$TAG_TARGET" ] && [ "$TAG_TARGET" != "$(git rev-parse HEAD)" ]; then
     die "tag $TAG exists and does not point at HEAD."
 fi
 
-if release_exists; then
+draft_id="$(release_id_for_tag)"
+if [ -n "$draft_id" ]; then
     release_is_draft || die "$TAG is already published; bump the version instead of reusing it."
     echo "==> Draft release $TAG already exists; its assets will be refreshed."
 fi
@@ -191,10 +196,40 @@ else
         [ -f "$required" ] || die "$required not found; run scripts/package.sh $VERSION first."
     done
     [ -f "$DMG" ] || echo "warning: $DMG not found; the release will have no drag-and-drop DMG." >&2
-    [ -f "$SHA" ] || echo "warning: $SHA not found; the release will have no checksums." >&2
+    [ -f "$SHA" ] || echo "warning: $SHA not found." >&2
 
     check_appcast "$APPCAST" \
         || die "$APPCAST has no signed $VERSION update; run scripts/package.sh $VERSION again."
+fi
+
+# Validate the checksums and preserve the live draft's manually edited body.
+# Stage everything before a tag push or an asset overwrite. A dry run never
+# writes scratch notes into dist, nor does it need the output of package.sh.
+NOTES_FILE="$NOTES"
+EDIT_NOTES=0
+if [ "$DRY_RUN" = 1 ]; then
+    if [ -n "$draft_id" ]; then
+        echo "[dry-run] refresh the draft's SHA256 block if needed, preserving its other text."
+    elif [ -f "$NOTES" ] && [ -f "$SHA" ]; then
+        echo "[dry-run] append SHA256 checksums to a temporary copy of $NOTES."
+    fi
+else
+    STAGE="$(mktemp -d)"
+    trap 'rm -rf "$STAGE"' EXIT
+    set -- "$ZIP" "$STAGE"
+    if [ -n "$draft_id" ]; then
+        gh api "repos/$REPO/releases/$draft_id" > "$STAGE/draft.json" \
+            || die "could not read the current draft notes for $TAG."
+        set -- "$@" --draft-json "$STAGE/draft.json"
+    elif [ -f "$NOTES" ]; then
+        set -- "$@" --notes "$NOTES"
+    fi
+    python3 "$PROJECT_DIR/scripts/prepare-release-notes.py" "$@"
+    if [ -f "$STAGE/Awake-$VERSION.sha256" ]; then SHA="$STAGE/Awake-$VERSION.sha256"; fi
+    if [ -f "$STAGE/notes.md" ]; then
+        NOTES_FILE="$STAGE/notes.md"
+        EDIT_NOTES=1
+    fi
 fi
 
 # --- Tag ---------------------------------------------------------------------
@@ -211,18 +246,17 @@ set -- "$TAG" "$ZIP" "$APPCAST"
 if [ -f "$DMG" ]; then set -- "$@" "$DMG"; fi
 if [ -f "$SHA" ]; then set -- "$@" "$SHA"; fi
 
-if release_exists; then
+if [ -n "$draft_id" ]; then
     echo "==> Uploading assets to the existing draft..."
     run gh release upload "$@" --clobber
+    if [ "$EDIT_NOTES" = 1 ]; then
+        run gh release edit "$TAG" --notes-file "$NOTES_FILE" \
+            || die "assets were uploaded but SHA256 could not be updated. Re-run before publishing."
+    fi
 else
     echo "==> Creating draft release $TAG..."
     if [ "$IS_PRERELEASE" = true ]; then set -- "$@" --prerelease --latest=false; fi
     if [ -f "$NOTES" ]; then
-        NOTES_FILE="$NOTES"
-        if [ -f "$SHA" ]; then
-            NOTES_FILE="$DIST_DIR/.release-notes-with-checksums-$TAG.md"
-            { cat "$NOTES"; printf '\n## SHA256\n\n```\n'; cat "$SHA"; printf '```\n'; } > "$NOTES_FILE"
-        fi
         run gh release create "$@" --title "Awake $TAG" --notes-file "$NOTES_FILE" --draft --verify-tag
     else
         run gh release create "$@" --title "Awake $TAG" --generate-notes --draft --verify-tag

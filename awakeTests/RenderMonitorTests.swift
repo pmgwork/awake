@@ -3,13 +3,19 @@ import XCTest
 
 final class RenderMonitorTests: XCTestCase {
     @MainActor
-    func testUnlinkedRenderersCannotKeepAnExportActive() {
+    func testUnlinkedAfterEffectsStillDetectsAerenderUntilMonitoringIsDisabled() {
         let monitor = RenderMonitor()
+        // Start with Blender alone. A previous AE queue signal would keep
+        // the detector active during its grace period even without aerender.
+        monitor.consume(.init(date: Date(), signaledApps: [.blender], ameLoad: nil),
+                        monitored: monitor.enabledApps, aeRendering: false)
+        XCTAssertEqual(monitor.renderingApps, [.blender])
         let sample = RenderProcessSampler.Sample(date: Date(), signaledApps: [.blender, .afterEffects], ameLoad: nil)
+        let monitored = monitor.enabledApps.filter { $0.canMonitor(blenderLinked: false) }
+        monitor.consume(sample, monitored: monitored, aeRendering: false)
+        XCTAssertEqual(monitor.renderingApps, [.afterEffects])
+        monitor.updateEnabledApps(monitored.subtracting([.afterEffects]))
         monitor.consume(sample, monitored: monitor.enabledApps, aeRendering: true)
-        XCTAssertEqual(monitor.renderingApps, [.blender, .afterEffects])
-        let monitored = monitor.enabledApps.filter { $0.canMonitor(afterEffectsLinked: false, blenderLinked: false) }
-        monitor.consume(sample, monitored: monitored, aeRendering: true)
         XCTAssertFalse(monitor.isRendering)
     }
 
@@ -128,12 +134,14 @@ final class RenderMonitorTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: foreign, encoding: .utf8), "print('mine')\n")
         try FileManager.default.removeItem(at: foreign)
         try BlenderRenderIntegration.install(blenderDirectory: root, signalDirectory: signals)
-        XCTAssertEqual(BlenderRenderIntegration.status(blenderDirectory: root), .linked)
+        XCTAssertEqual(BlenderRenderIntegration.status(blenderDirectory: root, signalDirectory: signals), .linked)
+        let moved = root.appendingPathComponent("new-home/signals")
+        XCTAssertEqual(BlenderRenderIntegration.status(blenderDirectory: root, signalDirectory: moved), .needsRepair)
         let installed = root.appendingPathComponent("4.2/scripts/startup/\(BlenderRenderIntegration.scriptName)")
         XCTAssertTrue(try String(contentsOf: installed, encoding: .utf8).contains(signals.path))
         // A missing script in another version must offer repair.
         try Data("print('mine')\n".utf8).write(to: foreign)
-        XCTAssertEqual(BlenderRenderIntegration.status(blenderDirectory: root), .needsRepair)
+        XCTAssertEqual(BlenderRenderIntegration.status(blenderDirectory: root, signalDirectory: signals), .needsRepair)
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("config/scripts").path))
 
         try BlenderRenderIntegration.uninstall(blenderDirectory: root)

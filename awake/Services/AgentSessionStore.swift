@@ -88,8 +88,10 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
     public func loadValidEvents(
         cleaningInvalidFiles: Bool = true,
         now: Date = Date(),
-        reloadingFiles: Bool = true
+        reloadingFiles: Bool = true,
+        enabledProviders: Set<AgentProvider> = Set(AgentProvider.allCases)
     ) -> [AgentHookEvent] {
+        guard !enabledProviders.isEmpty else { return [] }
         cacheLock.lock()
         defer { cacheLock.unlock() }
         if reloadingFiles {
@@ -102,7 +104,9 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
         )) ?? []) : Array(cachedEvents.keys)
         let existingURLs = Set(urls)
         cachedEvents = cachedEvents.filter { existingURLs.contains($0.key) }
-        let activeTranscriptPaths = Set(cachedEvents.values.compactMap(\.event.transcriptPath))
+        let activeTranscriptPaths = Set(cachedEvents.values.compactMap {
+            enabledProviders.contains($0.event.provider) ? $0.event.transcriptPath : nil
+        })
         cachedTranscriptChecks = cachedTranscriptChecks.filter { activeTranscriptPaths.contains($0.key) }
         var newestBySession: [String: AgentHookEvent] = [:]
         for url in urls where url.pathExtension == "json" {
@@ -114,6 +118,9 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
                 if cleaningInvalidFiles { try? fileManager.removeItem(at: url) }
                 continue
             }
+            // Snapshots have hashed filenames. Check the provider as soon as
+            // it is known, before any PID checks, cleanup or transcript I/O.
+            guard enabledProviders.contains(event.provider) else { continue }
             if (event.state == .active || event.state == .waitingForInput),
                let pid = event.sourcePID,
                !Self.processIsSame(pid: pid, expectedStartTime: event.sourceProcessStartTime) {
@@ -164,6 +171,31 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
         try? fileManager.removeItem(at: fileURL(provider: provider, sessionID: sessionID))
     }
 
+    func receivedTestEvent(provider: AgentProvider, sessionID: String) -> Bool {
+        guard let event = try? read(fileURL(provider: provider, sessionID: sessionID)) else { return false }
+        return event.isIntegrationTest && event.provider == provider && event.sessionID == sessionID
+            && event.state == .active && event.schemaVersion == AgentHookEvent.currentSchemaVersion
+    }
+
+    /// Unlinked agents can no longer send a Stop. Remove only their live
+    /// snapshots, keeping terminal events that reject delayed activity.
+    func discardOpenSessions(for provider: AgentProvider) throws {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        guard fileManager.fileExists(atPath: directoryURL.path) else { return }
+        let files = try fileManager.contentsOfDirectory(
+            at: directoryURL, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        )
+        for url in files where url.pathExtension == "json" {
+            guard let event = try? read(url), event.provider == provider,
+                  event.state == .active || event.state == .waitingForInput else { continue }
+            guard removeIfUnchanged(url: url, event: event) else {
+                throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: url.path])
+            }
+            cachedEvents.removeValue(forKey: url)
+        }
+    }
+
     /// Deletes an expired snapshot under the bridge's write lock, preserving
     /// a newer event that arrived while the cleanup pass was running.
     /// Returns `true` when the file was removed or is already absent.
@@ -181,6 +213,7 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
         // Dates round-trip through ISO8601 with millisecond precision, so a
         // freshly-created event can differ from its stored copy by <1 ms.
         guard let current = try? read(url),
+              current.sessionKey == event.sessionKey,
               current.state == event.state,
               abs(current.occurredAt.timeIntervalSince(event.occurredAt)) < 0.001 else { return false }
         try? fileManager.removeItem(at: url)
@@ -243,9 +276,11 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
             return true
         }
         let attributes = try? fileManager.attributesOfItem(atPath: path)
-        let modificationDate = attributes?[.modificationDate] as? Date
-        if let modificationDate,
-           now.timeIntervalSince(modificationDate) < Self.antigravityTranscriptCheckGrace {
+        // The same transcript is reused across turns. A cached DONE from
+        // before this invocation is not evidence that this turn finished.
+        guard let modificationDate = attributes?[.modificationDate] as? Date,
+              modificationDate >= eventOccurredAt,
+              now.timeIntervalSince(modificationDate) >= Self.antigravityTranscriptCheckGrace else {
             return false
         }
         if let cached = cachedTranscriptChecks[path], cached.modificationDate == modificationDate {
@@ -263,10 +298,12 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
         guard let handle = FileHandle(forReadingAtPath: path) else { return false }
         defer { try? handle.close() }
         let maxTailBytes: UInt64 = 64 * 1024
-        let fileSize = (try? handle.seekToEnd()) ?? 0
+        guard let fileSize = try? handle.seekToEnd(), fileSize > 0 else { return false }
         let startOffset = fileSize > maxTailBytes ? fileSize - maxTailBytes : 0
-        try? handle.seek(toOffset: startOffset)
-        var data = handle.readDataToEndOfFile()
+        // Don't read past the sampled end if another turn is being appended.
+        let count = Int(fileSize - startOffset)
+        guard (try? handle.seek(toOffset: startOffset)) != nil,
+              var data = try? handle.read(upToCount: count), data.count == count else { return false }
         // Seeking into the middle of the file may land inside a line or a
         // multi-byte UTF-8 sequence; drop bytes through the first newline so
         // the trailing JSONL entries always decode cleanly.

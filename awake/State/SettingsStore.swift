@@ -427,10 +427,10 @@ public final class SettingsStore: ObservableObject {
         monitoredAgents.removeAll { $0.id == id }
     }
 
-    public func enableAgent(for provider: AgentProvider) {
+    public func setAgentEnabled(_ enabled: Bool, for provider: AgentProvider) {
         if let index = monitoredAgents.firstIndex(where: { $0.provider == provider }),
-           !monitoredAgents[index].isEnabled {
-            monitoredAgents[index].isEnabled = true
+           monitoredAgents[index].isEnabled != enabled {
+            monitoredAgents[index].isEnabled = enabled
         }
     }
 

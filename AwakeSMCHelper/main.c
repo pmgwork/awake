@@ -136,11 +136,19 @@ static bool restoreFanAuto(io_connect_t connection, int fan) {
 
     uint8_t modeBytes[32] = {0};
     uint32_t modeSize = 0;
-    bool alreadySystemControlled = readKey(connection, modeKey, modeBytes, &modeSize) &&
-                                   modeSize == 1 && modeBytes[0] != 1;
     uint8_t automatic = 0;
-    bool modeOK = alreadySystemControlled ||
-                  writeKeyRetry(connection, modeKey, &automatic, 1, 20, 50000);
+    // A successful write alone does not confirm that the SMC left manual
+    // mode. Never lower the last working target until we have read it back.
+    for (int attempt = 0; ; ++attempt) {
+        if (readKey(connection, modeKey, modeBytes, &modeSize) &&
+            modeSize == 1 && modeBytes[0] != 1) break;
+        if (attempt == 20) {
+            fprintf(stderr, "could not restore %s to automatic mode\n", modeKey);
+            return false;
+        }
+        (void)writeKey(connection, modeKey, &automatic, 1);
+        usleep(50000);
+    }
 
     // Clear a stale target as a best effort. Both flt and fpe2 encode zero
     // as all-zero bytes.
@@ -151,21 +159,26 @@ static bool restoreFanAuto(io_connect_t connection, int fan) {
         uint8_t zero[32] = {0};
         (void)writeKeyRetry(connection, targetKey, zero, targetInfo.dataSize, 10, 50000);
     }
-    return modeOK;
+    return true;
 }
 
-static void rollbackToAuto(io_connect_t connection, int fanCount) {
+static bool rollbackToAuto(io_connect_t connection, int fanCount) {
     // Rollback must finish even when a stop was requested: turn off the
     // abort checks that guard the manual-engage path.
     abortOnStop = false;
+    bool success = true;
     for (int fan = 0; fan < fanCount; ++fan) {
-        (void)restoreFanAuto(connection, fan);
+        if (!restoreFanAuto(connection, fan)) success = false;
     }
     SMCParam ftstInfo = {0};
     if (keyInfo(connection, "Ftst", &ftstInfo)) {
         uint8_t release = 0;
-        (void)writeKeyRetry(connection, "Ftst", &release, 1, 20, 50000);
+        if (!writeKeyRetry(connection, "Ftst", &release, 1, 20, 50000)) {
+            fprintf(stderr, "could not set Ftst=0\n");
+            success = false;
+        }
     }
+    return success;
 }
 
 typedef struct {
@@ -252,9 +265,10 @@ static bool setSleepDisabled(bool disabled) {
     return runPmsetArguments(arguments);
 }
 
-static bool copyRootDomainFlag(io_service_t rootDomain, CFStringRef key) {
+static bool copyRootDomainFlag(io_service_t rootDomain, CFStringRef key, bool *valueOut) {
     CFTypeRef value = IORegistryEntryCreateCFProperty(rootDomain, key, kCFAllocatorDefault, 0);
-    bool result = value && CFGetTypeID(value) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)value);
+    bool result = value && CFGetTypeID(value) == CFBooleanGetTypeID();
+    if (result) *valueOut = CFBooleanGetValue((CFBooleanRef)value);
     if (value) CFRelease(value);
     return result;
 }
@@ -313,14 +327,21 @@ static bool recoverSleepDisabled(void) {
 // closed, SleepDisabled is therefore turned on as well: powerd does
 // not change it, and the kernel refuses every sleep request while it
 // is on. It is turned off again when the lid opens or the helper stops.
-typedef enum { LidStatusUnknown, LidStatusOpen, LidStatusProtected, LidStatusUnprotected } LidStatus;
+typedef enum {
+    LidStatusUnknown, LidStatusOpen, LidStatusProtected, LidStatusUnprotected, LidStatusRestoreFailed
+} LidStatus;
 
 // After "ready", reports on stdout whether the closed lid is protected, so
 // Awake can warn before a display or the power adapter is disconnected.
 static void reportLidStatus(LidStatus *reported, LidStatus status) {
     if (*reported == status) return;
     *reported = status;
-    puts(status == LidStatusOpen ? "open" : status == LidStatusProtected ? "protected" : "unprotected");
+    switch (status) {
+        case LidStatusOpen: puts("open"); break;
+        case LidStatusProtected: puts("protected"); break;
+        case LidStatusRestoreFailed: puts("restore-failed"); break;
+        default: puts("unprotected"); break;
+    }
     fflush(stdout);
 }
 
@@ -366,24 +387,30 @@ static int holdClamshellOverride(void) {
     // restoration bounded when an inherited pipe remains open.
     struct pollfd input = { .fd = STDIN_FILENO, .events = POLLIN };
     while (!shouldStop && getppid() == awakePID) {
-        bool lidClosed = copyRootDomainFlag(rootDomain, CFSTR("AppleClamshellState"));
-        if (lidClosed && !holdsSleepDisabled &&
-            !copyRootDomainFlag(rootDomain, CFSTR("SleepDisabled"))) {
-            // A setting the user turned on is left alone.
-            if (writeSleepMarker()) {
-                holdsSleepDisabled = setSleepDisabled(true);
-                if (!holdsSleepDisabled) removeSleepMarker();
+        bool lidClosed = false;
+        if (!copyRootDomainFlag(rootDomain, CFSTR("AppleClamshellState"), &lidClosed)) {
+            // A missing reading must never release a live override.
+            reportLidStatus(&reported, LidStatusUnprotected);
+        } else if (!lidClosed) {
+            if (holdsSleepDisabled && setSleepDisabled(false)) {
+                holdsSleepDisabled = false;
+                removeSleepMarker();
             }
-        } else if (!lidClosed && holdsSleepDisabled && setSleepDisabled(false)) {
-            holdsSleepDisabled = false;
-            removeSleepMarker();
-        }
-        if (!lidClosed) {
-            reportLidStatus(&reported, LidStatusOpen);
+            reportLidStatus(&reported, holdsSleepDisabled ? LidStatusRestoreFailed : LidStatusOpen);
         } else {
-            bool sleepDisabled = holdsSleepDisabled ||
-                copyRootDomainFlag(rootDomain, CFSTR("SleepDisabled"));
-            reportLidStatus(&reported, sleepDisabled && overrideApplied
+            // Ownership records a duty to restore, not the current value.
+            // Only take ownership when we actually need to change the flag.
+            bool sleepDisabled = false;
+            bool known = copyRootDomainFlag(rootDomain, CFSTR("SleepDisabled"), &sleepDisabled);
+            if (known && !sleepDisabled && (holdsSleepDisabled || writeSleepMarker())) {
+                if (setSleepDisabled(true)) {
+                    holdsSleepDisabled = true;
+                    known = copyRootDomainFlag(rootDomain, CFSTR("SleepDisabled"), &sleepDisabled);
+                } else if (!holdsSleepDisabled) {
+                    removeSleepMarker();
+                }
+            }
+            reportLidStatus(&reported, known && sleepDisabled && overrideApplied
                 ? LidStatusProtected : LidStatusUnprotected);
         }
 
@@ -440,7 +467,7 @@ static int holdLowPowerMode(const char *key, const char *battery, const char *ac
 
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "version") == 0) {
-        puts("awake-smc-17");
+        puts("awake-smc-18");
         return 0;
     }
     if (argc > 1 && strcmp(argv[1], "hold-clamshell") == 0) {
@@ -497,18 +524,7 @@ int main(int argc, char **argv) {
     int fanCount = fanCountBytes[0];
 
     if (strcmp(mode, "auto") == 0) {
-        bool success = true;
-        for (int fan = 0; fan < fanCount; ++fan) {
-            if (!restoreFanAuto(connection, fan)) success = false;
-        }
-        SMCParam ftstInfo = {0};
-        if (keyInfo(connection, "Ftst", &ftstInfo)) {
-            uint8_t release = 0;
-            if (!writeKeyRetry(connection, "Ftst", &release, 1, 20, 50000)) {
-                fprintf(stderr, "could not set Ftst=0");
-                success = false;
-            }
-        }
+        bool success = rollbackToAuto(connection, fanCount);
         IOServiceClose(connection);
         return success ? 0 : 7;
     }
@@ -578,7 +594,7 @@ int main(int argc, char **argv) {
             if (shouldStop || parentDied()) break;
             maintainManual(connection, fans, fanCount);
         }
-        rollbackToAuto(connection, fanCount);
+        success = rollbackToAuto(connection, fanCount);
     }
     IOServiceClose(connection);
     return success ? 0 : 6;
