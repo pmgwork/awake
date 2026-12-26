@@ -1,6 +1,49 @@
 <?xml version='1.0' encoding='utf-8'?>
 <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Awake Beta Updates</title><link>https://github.com/pmgwork/awake</link><description>Awake beta update feed</description><item>
             <title>0.7.0</title>
+            <pubDate>Sun, 27 Dec 2026 03:40:20 +0900</pubDate>
+            <link>https://github.com/PMGWork/awake</link>
+            <sparkle:version>0.7.0b2</sparkle:version>
+            <sparkle:shortVersionString>0.7.0-beta.2</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="markdown">This is a beta release. To receive it in-app, enable **Settings → General → Receive Beta Updates**.
+
+## Helper Update Required
+
+After updating Awake, open **Settings → Permissions** and click **Update…** under **Hardware Helper**. macOS will ask for administrator authorization. This update is required even if you installed the helper for Beta 1.
+
+## Fixes Since Beta 1
+
+### Power and Cooling
+
+- Awake now checks that each fan has returned to automatic control before clearing its target speed. If the switch fails, the helper keeps the last target and reports an error.
+- Closed-lid protection now rechecks the sleep setting and reports failures in the menu bar, in notifications when enabled, and in the CLI’s `sleepPreventionHealth` field.
+- Awake keeps recovery information for power sources it cannot read. It warns if it cannot restore the previous settings and retries if the Low Power Mode helper exits unexpectedly.
+- A missed battery reading no longer starts automatic cooling or cancels a manual Keep Awake timer at low charge. CLI and automatic cooling requests no longer prompt for administrator authorization when the helper is unavailable.
+
+### Agent Integrations
+
+- Failed writes preserve your current configuration. Awake keeps symbolic links intact, leaves other tools’ hooks in place, and handles OpenCode comments with Windows line endings.
+- Unlinking an agent clears its active sessions without interrupting other agents or your manual timer. **Test** now checks for missing or incorrect hooks, including those that end a session.
+- Awake skips transcripts for agents you are not monitoring. An old Antigravity completion record no longer ends a new task.
+
+### Monitoring and Settings
+
+- With After Effects monitoring enabled, Awake can detect `aerender` without linking the app. Choose **Monitor aerender Only** to use this option. Link After Effects to monitor its in-app render queue too.
+- Awake flags Blender integrations that still send render events to an old location.
+- Hidden files inside Safari downloads and files with future timestamps no longer count as download activity.
+- Fixed a layout warning when switching tabs or resizing the Settings window.
+
+## Installation
+
+Awake requires macOS 26.0 or later and supports Apple silicon and Intel Macs. Download `Awake-0.7.0-beta.2.zip` or `Awake-0.7.0-beta.2.dmg` and move `Awake.app` to `/Applications`. If you already receive beta updates, use **Settings → General → Check Now**.
+
+[Full Changelog](https://github.com/PMGWork/awake/compare/v0.7.0-beta.1...v0.7.0-beta.2)
+</description>
+            <enclosure url="https://github.com/PMGWork/awake/releases/download/v0.7.0-beta.2/Awake-0.7.0-beta.2.zip" length="5113595" type="application/octet-stream" sparkle:edSignature="jURXIOkdRDURW5nR/mjRjAwkWWHP3jVFodW0dypFP5GO09lk3QIHJlq3zjGwgMf+cwbTKPwGUbMDdKP0wklCBQ==" />
+        </item>
+    <item>
+            <title>0.7.0</title>
             <pubDate>Sat, 19 Dec 2026 21:07:00 +0900</pubDate>
             <link>https://github.com/PMGWork/awake</link>
             <sparkle:version>0.7.0b1</sparkle:version>
