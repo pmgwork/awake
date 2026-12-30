@@ -29,6 +29,7 @@ public final class LowPowerModeManager: NSObject, ObservableObject {
     /// Set once a request has been handled (held, already in Low Power Mode,
     /// or failed) so the 1 Hz heartbeat does not retry until the next request.
     private var handledRequest = false
+    private var startGeneration = 0
     private var retryAfterUnexpectedExit: Date?
     private var isStopping = false
     private var restorationFailed = false
@@ -86,18 +87,24 @@ public final class LowPowerModeManager: NSObject, ObservableObject {
         await restoreSavedStateIfNeeded()
         guard requested, !handledRequest, process == nil else { return }
         handledRequest = true
-        guard await helperCheck() else {
-            if requested && !restorationFailed {
+        // A stop/start or a helper update can supersede either async read.
+        // Never restore a later session to an earlier session's settings.
+        startGeneration += 1
+        let generation = startGeneration
+        let installed = await helperCheck()
+        guard generation == startGeneration, requested, process == nil else { return }
+        guard installed else {
+            if !restorationFailed {
                 lastError = L10n.string("Install or update the helper in Permissions to use Low Power Mode with the lid closed.")
             }
             return
         }
-        guard requested else { return }
-        guard let state = await readState() else {
-            if requested && !restorationFailed { lastError = L10n.string("Low Power Mode isn't available on this Mac.") }
+        let current = await readState()
+        guard generation == startGeneration, requested, process == nil else { return }
+        guard let state = current else {
+            if !restorationFailed { lastError = L10n.string("Low Power Mode isn't available on this Mac.") }
             return
         }
-        guard requested, process == nil else { return }
         let previous = savedState()
         guard previous?.unverifiedSources(in: state) == nil else {
             recordRestorationFailure()
@@ -199,6 +206,7 @@ public final class LowPowerModeManager: NSObject, ObservableObject {
     }
 
     @objc private func stop() {
+        if requested { startGeneration += 1 }
         requested = false
         retryAfterUnexpectedExit = nil
         handledRequest = false

@@ -129,29 +129,28 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
             // Snapshots have hashed filenames. Check the provider as soon as
             // it is known, before any PID checks, cleanup or transcript I/O.
             guard enabledProviders.contains(event.provider) else { continue }
-            if let path = event.transcriptPath { activeTranscriptPaths.insert(path) }
-            if event.state == .active {
+            let timedOut = event.state == .active &&
+                now.timeIntervalSince(event.occurredAt) >= Self.postToolTimeout &&
+                event.reason.caseInsensitiveCompare("PostToolUse") == .orderedSame
+            if event.state == .active && !timedOut {
+                if let path = event.transcriptPath { activeTranscriptPaths.insert(path) }
                 let isFinished = event.provider == .openCode
                     ? openCodeStatus?.finished(event) == true
                     : event.transcriptPath.map { turnFinished(path: $0, event: event) } ?? false
                 if isFinished {
                     // Confirmed completion must survive transcript rotation and late tool callbacks.
-                    let finished = AgentHookEvent(
+                    var finished = AgentHookEvent(
                         provider: event.provider, sessionID: event.sessionID, turnID: event.turnID,
                         state: .idle, reason: event.provider == .openCode ? "session.idle" : "TranscriptEnd",
                         occurredAt: event.occurredAt
                     )
+                    finished.priorTurnID = event.priorTurnID
                     if cleaningInvalidFiles {
                         _ = replaceIfUnchanged(url: url, event: event, with: finished)
                         // The bridge may already have published the next turn.
                         if (try? readCached(url)) == nil { cachedEvents.removeValue(forKey: url) }
                     }
                     if !openSessionsOnly { newestBySession[event.sessionKey] = finished }
-                    continue
-                }
-                if event.reason.caseInsensitiveCompare("PostToolUse") == .orderedSame,
-                   now.timeIntervalSince(event.occurredAt) >= Self.postToolTimeout {
-                    // Timeouts are provisional. A fresh hook can resume this turn.
                     continue
                 }
             }
@@ -173,6 +172,9 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
                 }
                 continue
             }
+            // A fresh hook can resume a timed-out turn. It still needs the
+            // same dead-process and orphan cleanup as other open snapshots.
+            if timedOut { continue }
             if let current = newestBySession[event.sessionKey], current.occurredAt > event.occurredAt {
                 continue
             }

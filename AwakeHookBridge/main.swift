@@ -13,30 +13,70 @@ private struct StoredEvent: Codable {
     let schemaVersion: Int
     let provider: Provider
     let sessionID: String
-    let turnID: String?
+    var turnID: String?
     let state: SessionState
-    let reason: String
-    let occurredAt: Date
+    var reason: String
+    var occurredAt: Date
     let sourcePID: Int32?
     let sourceProcessStartTime: TimeInterval?
     var transcriptPath: String?
+    var priorTurnID: String?
+    var pendingTools: Set<String>?
 
     func canReplace(_ previous: StoredEvent) -> Bool {
         guard occurredAt >= previous.occurredAt else { return false }
         // Hook timestamps are assigned on receipt. An outstanding tool can
         // report completion after Stop, Interrupt or SessionEnd.
         let hook = reason.lowercased()
+        // A missing prompt hook can make a tool the first signal of a new
+        // turn. Reject a known old turn without blocking an unseen one.
+        if hook == "pretooluse", let turnID, turnID == previous.priorTurnID { return false }
         if previous.state == .idle || previous.state == .waitingForInput {
             if hook == "posttooluse" { return false }
             if state == .active, let turnID, turnID == previous.turnID { return false }
         }
         if previous.state == .active, let turnID, let previousTurn = previous.turnID,
            turnID != previousTurn {
-            // A delayed result or Stop from the preceding turn must not
+            // A delayed tool hook or Stop from the preceding turn must not
             // overwrite the prompt or tool start for the new turn.
             return !["posttooluse", "stop", "stopfailure", "interrupt", "notification"].contains(hook)
         }
         return true
+    }
+
+    mutating func mergeContext(from previous: StoredEvent?, toolID: String?) {
+        let hook = reason.lowercased()
+        let isTool = hook == "pretooluse" || hook == "posttooluse"
+        // Some providers omit the turn ID on tool and terminal callbacks.
+        // A fresh prompt must never inherit the previous turn's identity.
+        if turnID == nil, state != .active || (isTool && previous?.state == .active) {
+            turnID = previous?.turnID
+        }
+        if let previous {
+            priorTurnID = previous.turnID != turnID ? previous.turnID : previous.priorTurnID
+        }
+        guard isTool, state == .active else { return }
+        if let previous, previous.state == .active,
+           previous.turnID == nil || previous.turnID == turnID {
+            transcriptPath = transcriptPath ?? previous.transcriptPath
+            pendingTools = previous.pendingTools
+        }
+        // OpenCode already aggregates tools in its plugin. When no call ID
+        // is available, keep the original per-event fallback.
+        guard let toolID, !toolID.isEmpty else {
+            pendingTools = nil
+            return
+        }
+        let key = Data(SHA256.hash(data: Data(toolID.utf8))).base64EncodedString()
+        var pending = pendingTools ?? []
+        if hook == "pretooluse" {
+            // Bound the snapshot well below the store's 64 KiB limit.
+            if pending.count < 512 { pending.insert(key) }
+        } else {
+            pending.remove(key)
+            if !pending.isEmpty { reason = "PreToolUse" }
+        }
+        pendingTools = pending.isEmpty ? nil : pending
     }
 }
 
@@ -58,7 +98,11 @@ private struct AwakeHookBridge {
                 arguments: arguments,
                 input: input
             ) else { return }
-            try? save(normalized)
+            try? save(
+                normalized,
+                reportedAt: arguments["occurred-at"].flatMap(iso8601Date(from:)),
+                toolID: input["tool_use_id"] as? String ?? input["toolUseId"] as? String
+            )
         }
     }
 
@@ -120,7 +164,6 @@ private struct AwakeHookBridge {
             }
         }
 
-        let date = arguments["occurred-at"].flatMap(iso8601Date(from:)) ?? Date()
         let identity = providerProcessIdentity(provider: provider)
         let rawTranscriptPath: String?
         switch provider {
@@ -143,14 +186,14 @@ private struct AwakeHookBridge {
                 ?? input["turn_id"] as? String,
             state: state,
             reason: arguments["reason"] ?? eventName,
-            occurredAt: date,
+            occurredAt: Date(),
             sourcePID: identity?.pid,
             sourceProcessStartTime: identity?.startTime,
             transcriptPath: transcriptPath
         )
     }
 
-    private static func save(_ event: StoredEvent) throws {
+    private static func save(_ event: StoredEvent, reportedAt: Date?, toolID: String?) throws {
         let manager = FileManager.default
         let support = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let directory = support
@@ -175,6 +218,11 @@ private struct AwakeHookBridge {
             close(lockDescriptor)
         }
         guard flock(lockDescriptor, LOCK_EX) == 0 else { return }
+        // Parallel hooks can acquire the lock in a different order from
+        // process launch. Timestamp local receipts here so no tool update
+        // is discarded as older than a sibling. Preserve provider timestamps.
+        var event = event
+        event.occurredAt = reportedAt ?? Date()
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
@@ -184,17 +232,9 @@ private struct AwakeHookBridge {
             }
             return date
         }
-        var event = event
-        if let data = try? Data(contentsOf: url),
-           let existing = try? decoder.decode(StoredEvent.self, from: data) {
-            guard event.canReplace(existing) else { return }
-            // Some tool callbacks omit the path supplied with the prompt.
-            if event.state == .active, event.transcriptPath == nil,
-               event.turnID == existing.turnID,
-               ["pretooluse", "posttooluse"].contains(event.reason.lowercased()) {
-                event.transcriptPath = existing.transcriptPath
-            }
-        }
+        let existing = (try? Data(contentsOf: url)).flatMap { try? decoder.decode(StoredEvent.self, from: $0) }
+        if let existing, !event.canReplace(existing) { return }
+        event.mergeContext(from: existing, toolID: toolID)
 
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .custom { date, encoder in

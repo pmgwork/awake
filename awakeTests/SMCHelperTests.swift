@@ -155,6 +155,31 @@ final class ClosedDisplayModeManagerTests: XCTestCase {
         XCTAssertFalse(canRemove)
     }
 
+    func testImmediateRetryAfterSleepRecoveryWarningUsesNewAuthorization() async throws {
+        let marker = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("1234\n".utf8).write(to: marker)
+        defer { try? FileManager.default.removeItem(at: marker) }
+        var authorized = false
+        let manager = ClosedDisplayModeManager(
+            helperURL: URL(fileURLWithPath: "/usr/bin/true"),
+            helperCheck: { authorized }, sleepMarkerPath: marker.path
+        )
+        let retried = expectation(description: "A completed recovery does not block an immediate retry")
+        let observation = manager.$lastError.compactMap { $0 }.first().sink { _ in
+            Task { @MainActor in
+                authorized = true
+                try? FileManager.default.removeItem(at: marker)
+                let recovered = await manager.recoverSleepSettingIfNeeded()
+                XCTAssertTrue(recovered)
+                XCTAssertNil(manager.lastError)
+                retried.fulfill()
+            }
+        }
+        await manager.recoverSleepSettingIfNeeded()
+        await fulfillment(of: [retried], timeout: 2)
+        observation.cancel()
+    }
+
     func testMissingAuthorizationDoesNotLaunchHelper() async throws {
         let manager = ClosedDisplayModeManager(
             helperURL: URL(fileURLWithPath: "/does-not-exist"),

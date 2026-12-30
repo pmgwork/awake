@@ -178,12 +178,12 @@ public final class ClosedDisplayModeManager: NSObject, ObservableObject {
         guard process == nil else { return true }
         let task = Task { await performSleepRecovery() }
         recoveryTask = task
-        let recovered = await task.value
-        recoveryTask = nil
-        return recovered
+        return await task.value
     }
 
     private func performSleepRecovery() async -> Bool {
+        // A warning can trigger a retry before the original caller resumes.
+        defer { recoveryTask = nil }
         guard process == nil else { return true }
         guard await helperCheck() else {
             if hasSleepMarker { recordRestorationFailure() }

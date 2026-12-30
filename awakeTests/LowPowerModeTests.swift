@@ -300,6 +300,38 @@ final class LowPowerModeManagerTests: XCTestCase {
         observation.cancel()
     }
 
+    func testRestartIgnoresPowerReadingFromCancelledRequest() async throws {
+        var authorized = false
+        var oldReading: CheckedContinuation<LowPowerModeState?, Never>?
+        var readCount = 0
+        let manager = LowPowerModeManager(
+            helperURL: try makeHelper(), helperCheck: { authorized },
+            readState: {
+                readCount += 1
+                if readCount == 1 { return await withCheckedContinuation { oldReading = $0 } }
+                return LowPowerModeState(key: "powermode", battery: 1, ac: 1)
+            },
+            defaults: defaults
+        )
+        manager.update(requested: true)
+        try await waitUntil { manager.lastError != nil }
+        authorized = true
+        let pending = Task { await manager.retryIfNeeded() }
+        try await waitUntil { oldReading != nil }
+        let reading = try XCTUnwrap(oldReading)
+        manager.update(requested: false)
+        manager.update(requested: true)
+        try await waitUntil { readCount == 2 }
+        reading.resume(returning: LowPowerModeState(key: "powermode", battery: 0, ac: 2))
+        await pending.value
+        XCTAssertEqual(readCount, 2)
+        // The new session already has Low Power Mode on. An outdated
+        // reading must not claim ownership of the user's current setting.
+        XCTAssertNil(defaults.data(forKey: "pmgwork.awake.lowPowerModeSavedState"))
+        _ = await manager.prepareForHelperRemoval()
+        XCTAssertTrue(recordedInvocations().isEmpty)
+    }
+
     func testRetryIfNeededStartsPendingRequestAfterHelperBecomesAvailable() async throws {
         var authorized = false
         let manager = LowPowerModeManager(

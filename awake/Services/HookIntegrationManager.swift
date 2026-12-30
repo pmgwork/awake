@@ -88,6 +88,9 @@ public final class HookIntegrationManager: ObservableObject {
     }
 
     public func install(_ provider: AgentProvider) {
+        // Reinstall updates existing hooks without changing the monitoring
+        // switch. Linking and repairing can be initiated by turning it on.
+        let reinstalling = status(for: provider).allowsMonitoring
         perform {
             if !self.installedEntryExists(for: provider) {
                 // Also covers old installations and hooks delivered late
@@ -102,8 +105,7 @@ public final class HookIntegrationManager: ObservableObject {
             }
         } onSuccess: { [weak self] in
             self?.settings.clearProviderTest(provider)
-            // Linking is how users say they want this agent watched.
-            self?.settings.setAgentEnabled(true, for: provider)
+            if !reinstalling { self?.settings.setAgentEnabled(true, for: provider) }
         }
     }
 

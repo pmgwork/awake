@@ -23,6 +23,10 @@ public nonisolated struct AgentHookEvent: Codable, Equatable, Sendable {
     public let sourcePID: Int32?
     public let sourceProcessStartTime: TimeInterval?
     public let transcriptPath: String?
+    // Included in the bridge's snapshot comparison under the write lock.
+    // Parallel callbacks can have the same timestamp, reason and turn ID.
+    var pendingTools: Set<String>?
+    var priorTurnID: String?
 
     public init(
         schemaVersion: Int = currentSchemaVersion,

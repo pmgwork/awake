@@ -201,8 +201,13 @@ final class AgentSessionStoreTests: XCTestCase {
         try store.save(fresh)
         try store.save(expiredActive)
         try store.save(expiredWaiting)
+        let timedOut = try store.save(AgentHookEvent(
+            provider: .codex, sessionID: "orphan-after-tool", state: .active,
+            reason: "PostToolUse", occurredAt: expiredActive.occurredAt
+        ))
 
         let events = store.loadValidEvents(now: now)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: timedOut.path))
         XCTAssertEqual(events.map(\.sessionID), ["fresh-no-pid"])
         XCTAssertEqual(events.map(\.state), [.active])
         XCTAssertFalse(FileManager.default.fileExists(atPath: store.fileURL(provider: .codex, sessionID: "orphan-no-pid").path))
@@ -290,10 +295,12 @@ final class AgentSessionStoreTests: XCTestCase {
         XCTAssertEqual(try send("Stop", turn: "A").state, .idle)
         XCTAssertEqual(try send("PostToolUse", turn: "A").state, .idle)
         XCTAssertEqual(try send("UserPromptSubmit", turn: "B").state, .active)
+        XCTAssertEqual(try send("PreToolUse", turn: "A").turnID, "B")
         XCTAssertEqual(try send("PostToolUse", turn: "A").turnID, "B")
         XCTAssertEqual(try send("Interrupt", turn: "A").state, .active)
         XCTAssertEqual(try send("PostToolUse", turn: "B").reason, "PostToolUse")
         XCTAssertEqual(try send("SessionEnd").state, .idle)
+        XCTAssertEqual(try send("PreToolUse", turn: "B").state, .idle)
         XCTAssertEqual(try send("PostToolUse", turn: "B").state, .idle)
         XCTAssertEqual(try send("UserPromptSubmit", turn: "C").state, .active)
         XCTAssertEqual(try send("PostToolUse", turn: "C").state, .active)
@@ -302,6 +309,33 @@ final class AgentSessionStoreTests: XCTestCase {
         XCTAssertEqual(snapshots.loadValidEvents(reloadingFiles: false).first?.state, .idle)
         try FileManager.default.removeItem(at: transcript)
         XCTAssertEqual(try send("PostToolUse", turn: "C").state, .idle)
+        XCTAssertEqual(try send("PreToolUse", turn: "B").state, .idle)
+        // A missed prompt hook must not prevent a genuinely new tool start.
+        XCTAssertEqual(try send("PreToolUse", turn: "D").turnID, "D")
+        XCTAssertEqual(try send("PreToolUse", turn: "E").turnID, "E")
+        XCTAssertEqual(try send("PreToolUse", turn: "D").turnID, "E")
+    }
+
+    func testParallelToolCallbacksWithoutTurnMetadataKeepTheCurrentTurn() throws {
+        let snapshots = bridgeSnapshots
+        let transcript = directoryURL.appendingPathComponent("turn.jsonl")
+        try invokeBridge(.codex, event: [
+            "session_id": "tools", "hook_event_name": "UserPromptSubmit",
+            "turn_id": "current", "transcript_path": transcript.path
+        ])
+        func tool(_ hook: String, _ id: String) throws {
+            try invokeBridge(.codex, event: ["session_id": "tools", "hook_event_name": hook, "tool_use_id": id])
+        }
+        try tool("PreToolUse", "slow")
+        try tool("PreToolUse", "quick")
+        try tool("PostToolUse", "quick")
+        try tool("PostToolUse", "quick")
+        XCTAssertEqual(snapshots.loadValidEvents(now: Date().addingTimeInterval(901)).first?.state, .active)
+        try tool("PostToolUse", "slow")
+        XCTAssertTrue(snapshots.loadValidEvents(now: Date().addingTimeInterval(901)).isEmpty)
+        try Data(#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"current"}}"#.utf8)
+            .write(to: transcript)
+        XCTAssertEqual(snapshots.loadValidEvents().first?.state, .idle)
     }
 
     func testClaudeBridgeKeepsMainPromptSeparateFromLateHooksAndSubagents() throws {
