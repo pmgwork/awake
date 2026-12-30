@@ -19,7 +19,25 @@ private struct StoredEvent: Codable {
     let occurredAt: Date
     let sourcePID: Int32?
     let sourceProcessStartTime: TimeInterval?
-    let transcriptPath: String?
+    var transcriptPath: String?
+
+    func canReplace(_ previous: StoredEvent) -> Bool {
+        guard occurredAt >= previous.occurredAt else { return false }
+        // Hook timestamps are assigned on receipt. An outstanding tool can
+        // report completion after Stop, Interrupt or SessionEnd.
+        let hook = reason.lowercased()
+        if previous.state == .idle || previous.state == .waitingForInput {
+            if hook == "posttooluse" { return false }
+            if state == .active, let turnID, turnID == previous.turnID { return false }
+        }
+        if previous.state == .active, let turnID, let previousTurn = previous.turnID,
+           turnID != previousTurn {
+            // A delayed result or Stop from the preceding turn must not
+            // overwrite the prompt or tool start for the new turn.
+            return !["posttooluse", "stop", "stopfailure", "interrupt", "notification"].contains(hook)
+        }
+        return true
+    }
 }
 
 private struct AwakeHookBridge {
@@ -75,13 +93,16 @@ private struct AwakeHookBridge {
                 default: return nil
                 }
             case .claude:
+                // Subagents share their parent's session_id. Their tool and
+                // stop callbacks must not change the main conversation.
+                if let agent = input["agent_id"] as? String, !agent.isEmpty { return nil }
                 if eventName.caseInsensitiveCompare("Notification") == .orderedSame,
                    (input["notification_type"] as? String) == "idle_prompt" {
                     state = .waitingForInput
                 } else {
                     switch eventName.lowercased() {
                     case "userpromptsubmit", "pretooluse", "posttooluse": state = .active
-                    case "stop", "stopfailure", "sessionend": state = .idle
+                    case "stop", "stopfailure", "interrupt", "sessionend": state = .idle
                     default: return nil
                     }
                 }
@@ -101,9 +122,15 @@ private struct AwakeHookBridge {
 
         let date = arguments["occurred-at"].flatMap(iso8601Date(from:)) ?? Date()
         let identity = providerProcessIdentity(provider: provider)
-        let rawTranscriptPath = provider == .antigravity
-            ? (arguments["transcript-path"] ?? input["transcriptPath"] as? String)
-            : nil
+        let rawTranscriptPath: String?
+        switch provider {
+        case .codex, .claude:
+            rawTranscriptPath = state == .active ? input["transcript_path"] as? String : nil
+        case .antigravity:
+            rawTranscriptPath = arguments["transcript-path"] ?? input["transcriptPath"] as? String
+        default:
+            rawTranscriptPath = nil
+        }
         let transcriptPath = rawTranscriptPath.flatMap { path -> String? in
             guard !path.isEmpty, path.utf8.count <= 4096 else { return nil }
             return path
@@ -112,7 +139,8 @@ private struct AwakeHookBridge {
             schemaVersion: 1,
             provider: provider,
             sessionID: sessionID,
-            turnID: arguments["turn-id"] ?? input["turn_id"] as? String,
+            turnID: arguments["turn-id"] ?? (provider == .claude ? input["prompt_id"] as? String : nil)
+                ?? input["turn_id"] as? String,
             state: state,
             reason: arguments["reason"] ?? eventName,
             occurredAt: date,
@@ -156,10 +184,16 @@ private struct AwakeHookBridge {
             }
             return date
         }
+        var event = event
         if let data = try? Data(contentsOf: url),
-           let existing = try? decoder.decode(StoredEvent.self, from: data),
-           existing.occurredAt > event.occurredAt {
-            return
+           let existing = try? decoder.decode(StoredEvent.self, from: data) {
+            guard event.canReplace(existing) else { return }
+            // Some tool callbacks omit the path supplied with the prompt.
+            if event.state == .active, event.transcriptPath == nil,
+               event.turnID == existing.turnID,
+               ["pretooluse", "posttooluse"].contains(event.reason.lowercased()) {
+                event.transcriptPath = existing.transcriptPath
+            }
         }
 
         let encoder = JSONEncoder()

@@ -117,6 +117,9 @@ Awake links a provider by adding the bundled `AwakeHookBridge` command (installe
 - Before the first change, Awake backs up the original file next to it as `<file>.awake-backup`. If the file is a symbolic link, Awake updates its target and keeps the link in place.
 - To unlink, choose **Unlink** from the circled **…** next to the agent in Settings → Monitor. This removes only Awake’s entries and stops monitoring that agent. Other agents and manual timers continue. The same menu offers **Reinstall** and **Test**. Test checks the required hooks or plugin configuration and verifies event delivery. If the status is **Needs repair**, choose **Repair**.
 - Monitoring uses filesystem change notifications and cached session snapshots to keep idle CPU usage low. Pausing or disabling a monitor stops its watcher.
+- Awake removes a session from the running list as soon as it detects that the agent has finished or was interrupted. If it cannot confirm this, it removes the session after 15 minutes without further events following a tool completion. If no other agents are running, the configured grace period starts then.
+- If you linked Antigravity or OpenCode in an earlier version, choose **Reinstall** from the **…** menu next to each agent in Settings → Monitor to update the hooks or plugin that report tool starts and completions.
+- If you already linked a native installation of Claude Code 2.1.335 or later, choose **Reinstall** from the **…** menu next to Claude Code in Settings → Monitor to add the `Interrupt` hook.
 - Session events are stored as JSON files under `~/Library/Application Support/Awake/agent-sessions/v1` (permissions 0700). The latest event per session is retained after completion to reject delayed older events, and is replaced when a new turn starts.
 
 ## Cooling
@@ -141,7 +144,9 @@ Automatic cooling follows Keep Awake; manual cooling runs independently. Both ca
 
 ## Privacy
 
-- Awake detects agent activity from local hook events in `~/Library/Application Support/Awake`. While monitoring Antigravity, if a Stop event is missing, Awake reads up to 64 KiB from the end of the conversation transcript to check whether the turn finished. It skips transcripts of disabled agents. Agent monitoring does not poll the process list or scan project or document files.
+- Awake detects agent activity from local hook events in `~/Library/Application Support/Awake`. While waiting for a stop event from Codex, Claude Code, or Antigravity, Awake checks up to 64 KiB from the end of the transcript specified by the hook. For Codex, it matches the turn ID. For Claude Code, it checks the timestamp and stop reason of the latest message in the same session’s main conversation. For Antigravity, it checks the last step’s status and whether more tools are scheduled.
+- While waiting for OpenCode v2 to report completion, Awake opens the local `opencode.db` in read-only mode to check the session’s end time and outcome. It does not read conversation content from this database.
+- Awake does not store or transmit conversation content or read transcripts or databases of disabled agents. Agent monitoring does not poll the process list or scan project or document files.
 - Download detection only looks at file names (`.download`, `.crdownload`, `.part`, …, skipping hidden files) and modification dates in the folder you choose. Such files count only if they changed in the last 10 minutes, so interrupted downloads and leftovers in extracted archives don't keep your Mac awake.
 - Render detection runs only while **While Rendering** is on and checks running processes every 3 seconds. Nothing is sent anywhere.
   - Render processes start cooling at once and stop it about 10 seconds after they exit: `aerender` (Adobe After Effects), `husk` and `mantra` (Houdini, including renders started from its window), and Blender started with `-b` and `-f` or `-a`.

@@ -203,3 +203,38 @@ test("cleanup releases active sessions and bridge failures do not stop subscript
     ["ses_a", "plugin.unload"], ["ses_b", "plugin.unload"],
   ])
 })
+
+test("V2 waits for parallel tools and ignores late results after execution ends", async () => {
+  const event = (type, id, created) => ({ type, created, data: { sessionID: "ses_a", id } })
+  const calls = await run([
+    event("session.execution.started"),
+    event("session.tool.called", "a"),
+    event("session.tool.called", "b"),
+    event("session.tool.failed", "a"),
+    event("session.tool.success", "b", 1793032275633),
+    event("session.tool.called", "c"),
+    event("session.execution.interrupted"),
+    event("session.tool.success", "c"),
+  ])
+  assert.deepEqual(calls.map(c => c["--reason"]), [
+    "session.execution.started", "PreToolUse", "PostToolUse", "PreToolUse", "session.execution.interrupted",
+  ])
+  assert.equal(calls[2]["--occurred-at"], new Date(1793032275633).toISOString())
+  assert.equal(calls[2]["--state"], "active")
+})
+
+test("V1 tool updates keep the session active until it is deleted", async () => {
+  const part = status => ({
+    type: "message.part.updated",
+    properties: { part: { type: "tool", callID: "tool_1", sessionID: "ses_old", state: { status } } },
+  })
+  const calls = await run([
+    { type: "session.status", properties: { sessionID: "ses_old", status: "busy" } },
+    part("running"), part("running"), part("completed"), part("completed"),
+    { type: "session.deleted", properties: { info: { id: "ses_old" } } },
+  ], { version: 1 })
+  assert.deepEqual(calls.map(c => c["--reason"]), [
+    "session.status:busy", "PreToolUse", "PostToolUse", "session.deleted",
+  ])
+  assert.equal(calls.at(-1)["--state"], "idle")
+})

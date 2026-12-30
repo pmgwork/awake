@@ -169,7 +169,7 @@ public final class DownloadMonitor: ObservableObject {
         observer = nil
         // Coalesce bursty browser chunk writes so large download folders are
         // not scanned multiple times per second.
-        observer = FileTreeObserver(url: folderURL, latency: 1.0, noDefer: false) { [weak self] in
+        observer = FileTreeObserver(url: folderURL, latency: 1.0, noDefer: false) { [weak self] _ in
             self?.reloadNow()
         }
     }

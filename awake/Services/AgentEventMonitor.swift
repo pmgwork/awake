@@ -22,6 +22,7 @@ public final class AgentEventMonitor: ObservableObject {
     private var generation = 0
     private var observer: FileTreeObserver?
     private var filesChanged = true
+    private var pendingFiles = Set<String>()
     private var lastFileReload = Date.distantPast
 
     public init(store: AgentSessionStore = .shared, startsAutomatically: Bool = true) {
@@ -42,9 +43,13 @@ public final class AgentEventMonitor: ObservableObject {
 
     public func startMonitoring() {
         guard timer == nil else { return }
-        observer = FileTreeObserver(url: store.directoryURL) { [weak self] in
+        observer = FileTreeObserver(url: store.directoryURL, latency: 0.02, fileEvents: true) { [weak self] paths in
             guard let self, self.timer != nil else { return }
-            self.reloadNow()
+            guard let paths else { return self.reloadNow() }
+            for path in paths where path.hasSuffix(".json") {
+                self.pendingFiles.insert((path as NSString).lastPathComponent)
+            }
+            if !self.pendingFiles.isEmpty { self.reloadNow(reloadingFiles: false) }
         }
         reloadNow()
         // The heartbeat checks process liveness/expiry using cached snapshots;
@@ -71,6 +76,8 @@ public final class AgentEventMonitor: ObservableObject {
         reloadInProgress = true
         let reloadFiles = filesChanged || Date().timeIntervalSince(lastFileReload) >= 30
         filesChanged = false
+        let changed = pendingFiles
+        pendingFiles.removeAll()
         if reloadFiles { lastFileReload = Date() }
         let generation = self.generation
         let store = self.store
@@ -78,7 +85,10 @@ public final class AgentEventMonitor: ObservableObject {
         queue.async { [weak self] in
             // Recheck source PID/expiry every tick, but read files only after a
             // directory change (plus a recovery scan for missed notifications).
-            let events = store.loadValidEvents(reloadingFiles: reloadFiles, enabledProviders: providers)
+            let events = store.loadValidEvents(
+                reloadingFiles: reloadFiles, enabledProviders: providers,
+                changedFiles: changed, openSessionsOnly: true
+            )
             guard let self else { return }
             Task { @MainActor in
                 self.reloadInProgress = false
@@ -87,6 +97,9 @@ public final class AgentEventMonitor: ObservableObject {
                     return
                 }
                 self.apply(events)
+                if self.timer != nil && (self.filesChanged || !self.pendingFiles.isEmpty) {
+                    self.reloadNow(reloadingFiles: false)
+                }
             }
         }
     }

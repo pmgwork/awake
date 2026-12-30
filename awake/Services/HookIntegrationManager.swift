@@ -336,14 +336,15 @@ public final class HookIntegrationManager: ObservableObject {
         case .claude:
             events = ["UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "StopFailure", "SessionEnd", "Notification"]
         case .antigravity:
-            events = ["PreInvocation", "PostToolUse", "Stop"]
+            events = ["PreInvocation", "PreToolUse", "PostToolUse", "Stop"]
         case .openCode:
             return []
         }
         return events.map { event in
             if provider == .antigravity {
+                let toolHook = event == "PreToolUse" || event == "PostToolUse"
                 return Hook(event: event, command: command(bridgeURL, provider: provider, event: event),
-                            matcher: event == "PostToolUse" ? "*" : nil, direct: event != "PostToolUse", timeout: 5)
+                            matcher: toolHook ? "*" : nil, direct: !toolHook, timeout: 5)
             }
             return Hook(event: event, command: command(bridgeURL, provider: provider),
                         matcher: event == "Notification" ? "idle_prompt" : nil, direct: false,
@@ -354,7 +355,7 @@ public final class HookIntegrationManager: ObservableObject {
     func mergeHookConfiguration(for provider: AgentProvider, bridgeURL: URL) throws {
         let url = configurationURL(for: provider)
         var root = try readJSONObject(at: url)
-        let required = requiredHooks(for: provider, bridgeURL: bridgeURL)
+        var required = requiredHooks(for: provider, bridgeURL: bridgeURL)
         if provider == .antigravity {
             root[Self.ownerMarker] = Dictionary(uniqueKeysWithValues: required.map { ($0.event, [$0.group]) })
         } else {
@@ -362,6 +363,12 @@ public final class HookIntegrationManager: ObservableObject {
                 throw IntegrationError.invalidConfiguration(url.path)
             }
             var hooks = root["hooks"] as? [String: Any] ?? [:]
+            // Interrupt was added in Claude Code 2.1.335. Keep older links
+            // working and avoid writing unknown settings on older clients.
+            if provider == .claude, hooks["Interrupt"] != nil || supportsClaudeInterrupt {
+                required.append(Hook(event: "Interrupt", command: command(bridgeURL, provider: .claude),
+                                     matcher: nil, direct: false, timeout: 1))
+            }
             for hook in required {
                 let groups = hooks[hook.event]
                 guard groups == nil || groups is [[String: Any]] else {
@@ -373,6 +380,19 @@ public final class HookIntegrationManager: ObservableObject {
             root["hooks"] = hooks
         }
         try writeJSONObject(root, to: url)
+    }
+
+    private var supportsClaudeInterrupt: Bool {
+        // Native Claude installations link the executable to versions/<semver>.
+        // Detect it without launching a provider from the user's PATH.
+        for directory in Self.toolSearchDirectories(homeURL: homeURL) {
+            let executable = directory.appendingPathComponent("claude")
+            guard fileManager.isExecutableFile(atPath: executable.path) else { continue }
+            let version = executable.resolvingSymlinksInPath().lastPathComponent
+            guard version.wholeMatch(of: #/[0-9]+\.[0-9]+\.[0-9]+/#) != nil else { continue }
+            return version.compare("2.1.335", options: .numeric) != .orderedAscending
+        }
+        return false
     }
 
     func removeOwnedHooks(for provider: AgentProvider) throws {
@@ -565,6 +585,8 @@ public final class HookIntegrationManager: ObservableObject {
         let key = provider == .antigravity ? Self.ownerMarker : "hooks"
         guard let hooks = root[key] as? [String: Any] else { return false }
         return requiredHooks(for: provider, bridgeURL: bridgeDestinationURL).allSatisfy { hook in
+            // Links created before PreToolUse still track each model invocation.
+            if provider == .antigravity, hook.event == "PreToolUse", hooks[hook.event] == nil { return true }
             guard let groups = hooks[hook.event] as? [[String: Any]] else { return false }
             return groups.contains(where: hook.matches)
         }

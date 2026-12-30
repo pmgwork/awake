@@ -6,16 +6,21 @@
 const bridge = "__AWAKE_BRIDGE_PATH__"
 
 function createReporter() {
-  const active = new Set()
+  // Track parallel calls separately. The 15-minute fallback only starts
+  // after the last outstanding tool returns.
+  const active = new Map()
 
-  const send = async (sessionID, state, reason) => {
+  const send = async (sessionID, state, reason, created) => {
     if (!sessionID) return
-    if (state === "active") active.add(sessionID)
-    else active.delete(sessionID)
+    if (state === "active") {
+      if (!active.has(sessionID)) active.set(sessionID, new Set())
+    } else active.delete(sessionID)
+    const timestamp = Number.isSafeInteger(created) && created >= 1e12 && created < 1e13
+      ? created : Date.now()
     try {
       const child = Bun.spawn(
         [bridge, "--provider", "opencode", "--session-id", sessionID, "--state", state,
-          "--reason", reason, "--occurred-at", new Date().toISOString()],
+          "--reason", reason, "--occurred-at", new Date(timestamp).toISOString()],
         { stdin: "ignore", stdout: "ignore", stderr: "ignore" },
       )
       await child.exited
@@ -27,35 +32,55 @@ function createReporter() {
   const handle = async (event) => {
     // V2 uses data; V1 uses properties.
     const properties = event.data ?? event.properties ?? {}
+    const part = properties.part
     const sessionID = properties.sessionID ?? properties.session_id
-      ?? properties.session?.id ?? properties.info?.id ?? ""
+      ?? properties.session?.id ?? properties.info?.sessionID ?? properties.info?.id ?? part?.sessionID ?? ""
+    if (!sessionID) return
+    const report = (state, reason = event.type) => send(sessionID, state, reason, event.created)
     // Current V2 publishes execution lifecycle events instead of session.status.
     // A step ending only ends one model call, not the whole execution.
     if (event.type === "session.execution.started") {
-      await send(sessionID, "active", event.type)
+      active.delete(sessionID)
+      await report("active")
       return
     }
     if (event.type === "session.execution.succeeded"
       || event.type === "session.execution.failed"
       || event.type === "session.execution.interrupted") {
-      await send(sessionID, "idle", event.type)
+      await report("idle")
       return
     }
-    if (event.type === "session.error" || event.type === "session.idle") {
-      await send(sessionID, "idle", event.type)
+    if (event.type === "session.error" || event.type === "session.idle" || event.type === "session.deleted") {
+      await report("idle")
       return
+    }
+    const pending = active.get(sessionID)
+    const legacyTool = event.type === "message.part.updated" && part?.type === "tool"
+    const toolID = legacyTool ? part.callID ?? part.id : properties.id
+    if (pending && toolID) {
+      if (event.type === "session.tool.called" || (legacyTool && part.state?.status === "running")) {
+        if (pending.has(toolID)) return
+        pending.add(toolID)
+        if (pending.size === 1) await report("active", "PreToolUse")
+        return
+      }
+      if (event.type === "session.tool.success" || event.type === "session.tool.failed"
+        || (legacyTool && ["completed", "error"].includes(part.state?.status))) {
+        if (pending.delete(toolID) && pending.size === 0) await report("active", "PostToolUse")
+        return
+      }
     }
     if (event.type !== "session.status") return
     const statusValue = properties.status
     const status = typeof statusValue === "string"
       ? statusValue
       : statusValue?.type ?? statusValue?.status ?? ""
-    if (status === "busy" || status === "retry") await send(sessionID, "active", `session.status:${status}`)
-    if (status === "idle") await send(sessionID, "idle", "session.status:idle")
+    if (status === "busy" || status === "retry") await report("active", `session.status:${status}`)
+    if (status === "idle") await report("idle", "session.status:idle")
   }
   return {
     handle,
-    cleanup: (reason = "plugin.unload") => Promise.all([...active].map(sessionID => send(sessionID, "idle", reason))),
+    cleanup: (reason = "plugin.unload") => Promise.all([...active.keys()].map(sessionID => send(sessionID, "idle", reason))),
   }
 }
 
