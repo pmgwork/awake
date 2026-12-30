@@ -1,6 +1,39 @@
 <?xml version='1.0' encoding='utf-8'?>
 <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Awake Beta Updates</title><link>https://github.com/pmgwork/awake</link><description>Awake beta update feed</description><item>
             <title>0.7.0</title>
+            <pubDate>Thu, 31 Dec 2026 02:34:15 +0900</pubDate>
+            <link>https://github.com/PMGWork/awake</link>
+            <sparkle:version>0.7.0b3</sparkle:version>
+            <sparkle:shortVersionString>0.7.0-beta.3</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="markdown">This is a beta release. To receive it in-app, enable **Settings → General → Receive Beta Updates**.
+
+## Agent Monitoring Fixes Since Beta 2
+
+- Codex, Claude Code, Antigravity, and OpenCode sessions now leave the running list as soon as Awake detects completion or interruption, even when the agent process stays open.
+- If a stop notification goes missing, Awake checks up to the last 64 KiB of the local transcript for Codex, Claude Code, and Antigravity. For OpenCode v2, it checks the session’s end time and outcome in the local database. Awake skips disabled agents and never stores or sends conversation text.
+- If Awake still cannot confirm completion, it clears the session after 15 minutes without an update following a tool completion. This timeout does not apply while a tool is running. Your configured grace period still starts when the last session ends.
+- Late tool results are less likely to bring a finished session back or interfere with the next turn. OpenCode now tracks parallel tools separately.
+
+## Update Existing Integrations
+
+In **Settings → Monitor**, open the **…** menu next to each agent you want to monitor and choose **Reinstall** to get these changes.
+
+- **Antigravity and OpenCode** gain updated tool tracking.
+- **Claude Code** gains interruption notifications for supported native installations (2.1.335 or later).
+
+Codex requires no setup changes. Leave disabled integrations as they are.
+
+## Installation
+
+Awake requires macOS 26.0 or later and supports Apple silicon and Intel Macs. Download `Awake-0.7.0-beta.3.zip` or `Awake-0.7.0-beta.3.dmg` and move `Awake.app` to `/Applications`. If you already receive beta updates, use **Settings → General → Check Now**.
+
+[Full Changelog](https://github.com/PMGWork/awake/compare/v0.7.0-beta.2...v0.7.0-beta.3)
+</description>
+            <enclosure url="https://github.com/PMGWork/awake/releases/download/v0.7.0-beta.3/Awake-0.7.0-beta.3.zip" length="5157655" type="application/octet-stream" sparkle:edSignature="bTnZ7t49qfW7syy5uYRoePpqXOaVrU5c8YKkFJXMGdDQaJc2TP7VhQ29C++fVBsdh9YNiIz9cQ2GcKrwBRqsDg==" />
+        </item>
+    <item>
+            <title>0.7.0</title>
             <pubDate>Sun, 27 Dec 2026 03:40:20 +0900</pubDate>
             <link>https://github.com/PMGWork/awake</link>
             <sparkle:version>0.7.0b2</sparkle:version>
