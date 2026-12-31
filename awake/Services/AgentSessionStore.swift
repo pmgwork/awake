@@ -8,7 +8,9 @@ import CryptoKit
 import Darwin
 
 public nonisolated final class AgentSessionStore: @unchecked Sendable {
-    public static let shared = AgentSessionStore(openCodeDatabaseURL: OpenCodeSessionStatus.defaultURL)
+    public static let shared = AgentSessionStore(
+        openCodeDatabaseURL: OpenCodeSessionStatus.defaultURL, codexLogURL: CodexSessionStatus.defaultURL
+    )
 
     /// Safety net for orphaned non-terminal sessions (e.g. a missed Stop event
     /// combined with an unverifiable sourcePID). Sessions whose process is
@@ -18,6 +20,7 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
     /// An agent process can outlive individual turns. Only apply this shorter
     /// window after a tool finished, never while waiting for a tool to finish.
     static let postToolTimeout: TimeInterval = 15 * 60
+    private let codexStatus: CodexSessionStatus?
     private let openCodeStatus: OpenCodeSessionStatus?
 
     public let directoryURL: URL
@@ -36,7 +39,9 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
     private var cachedEvents: [URL: CachedEvent] = [:]
     private var cachedTranscriptChecks: [String: CachedTranscriptCheck] = [:]
 
-    public init(directoryURL: URL? = nil, fileManager: FileManager = .default, openCodeDatabaseURL: URL? = nil) {
+    public init(directoryURL: URL? = nil, fileManager: FileManager = .default, openCodeDatabaseURL: URL? = nil,
+                codexLogURL: URL? = nil) {
+        codexStatus = codexLogURL.map(CodexSessionStatus.init)
         openCodeStatus = openCodeDatabaseURL.map(OpenCodeSessionStatus.init)
         self.fileManager = fileManager
         if let directoryURL {
@@ -137,11 +142,13 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
                 let isFinished = event.provider == .openCode
                     ? openCodeStatus?.finished(event) == true
                     : event.transcriptPath.map { turnFinished(path: $0, event: event) } ?? false
-                if isFinished {
+                let loopExited = event.provider == .codex && codexStatus?.finished(event, now: now) == true
+                if isFinished || loopExited {
                     // Confirmed completion must survive transcript rotation and late tool callbacks.
                     var finished = AgentHookEvent(
                         provider: event.provider, sessionID: event.sessionID, turnID: event.turnID,
-                        state: .idle, reason: event.provider == .openCode ? "session.idle" : "TranscriptEnd",
+                        state: .idle, reason: loopExited ? "CodexLoopExit" :
+                            (event.provider == .openCode ? "session.idle" : "TranscriptEnd"),
                         occurredAt: event.occurredAt
                     )
                     finished.priorTurnID = event.priorTurnID

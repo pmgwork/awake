@@ -146,6 +146,7 @@ Awake 会把内置的 `AwakeHookBridge` 命令（安装在 `~/Library/Applicatio
 ## 隐私
 
 - Awake 通过 `~/Library/Application Support/Awake` 下的本地 Hook 事件检测代理活动。在等待 Codex、Claude Code 或 Antigravity 的结束通知时，Awake 会读取 Hook 指定的会话记录末尾最多 64 KiB 的内容来判断是否已结束。对于 Codex，Awake 会核对轮次 ID。对于 Claude Code，Awake 只检查同一会话主对话中最新消息的时间和结束原因。对于 Antigravity，Awake 会检查最后一步的状态及是否还有待调用的工具。
+- 如果 Codex 钩子未提供会话记录路径，且连续 15 分钟没有新通知后会话仍显示为运行中，Awake 会以只读方式打开本地日志数据库（`logs_2.sqlite`）。只有通过轮次 ID 确认对应线程已在同一服务器进程中结束时，才会将该会话从运行列表中移除。
 - 在等待 OpenCode v2 的结束通知时，Awake 会以只读方式打开本地 `opencode.db`，检查相应会话的结束时间和结果，不读取会话正文。
 - Awake 不会保存或发送会话正文，也不会读取已停用监视的代理的会话记录或数据库。代理监视不会轮询进程列表，也不会扫描项目或文档文件。
 - 下载检测只查看所选文件夹中的文件名（`.download`、`.crdownload`、`.part` 等，跳过隐藏文件）和修改时间。此类文件仅在最近 10 分钟内有更新时才计入，因此中断的下载和解压后残留的文件不会阻止 Mac 睡眠。

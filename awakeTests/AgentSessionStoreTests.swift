@@ -494,6 +494,41 @@ final class AgentSessionStoreTests: XCTestCase {
         XCTAssertEqual(remaining.map(\.sessionID), ["second"])
     }
 
+    func testTranscriptlessCodexRequiresMatchingLoopExitOnSharedServer() throws {
+        try store.prepareDirectory()
+        let database = directoryURL.appendingPathComponent("logs.sqlite")
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(database.path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let turn = UUID().uuidString
+        let process = "pid:\(getpid()):server"
+        XCTAssertEqual(sqlite3_exec(db, """
+            CREATE TABLE logs (ts INTEGER, ts_nanos INTEGER, process_uuid TEXT, thread_id TEXT,
+                               target TEXT, feedback_log_body TEXT);
+            INSERT INTO logs VALUES
+            (100, 0, '\(process)', 'a', 'codex_core::tools::parallel',
+             'session_loop{thread_id=a}:submission_dispatch{otel.name="op.dispatch.turn_input" submission.id="\(turn)" codex.op="turn_input"}'),
+            (101, 0, '\(process)', 'b', 'codex_core::session::handlers', 'session_loop{thread_id=b}: Agent loop exited'),
+            (102, 0, '\(process)-other', 'a', 'codex_core::session::handlers', 'session_loop{thread_id=a}: Agent loop exited');
+            """, nil, nil, nil), SQLITE_OK)
+        let sessions = AgentSessionStore(directoryURL: directoryURL, codexLogURL: database)
+        let start = Date(timeIntervalSince1970: 100)
+        for id in [turn, UUID().uuidString] {
+            try sessions.save(AgentHookEvent(provider: .codex, sessionID: id, turnID: id, state: .active,
+                                            reason: "PreToolUse", occurredAt: start, sourcePID: getpid()))
+        }
+        let cutoff = start.addingTimeInterval(900)
+        XCTAssertEqual(sessions.loadValidEvents(now: cutoff, openSessionsOnly: true).count, 2)
+        XCTAssertEqual(sqlite3_exec(db, """
+            INSERT INTO logs VALUES (1001, 0, '\(process)', 'a', 'codex_core::session::handlers',
+                                     'session_loop{thread_id=a}: Agent loop exited');
+            """, nil, nil, nil), SQLITE_OK)
+        let events = sessions.loadValidEvents(now: cutoff.addingTimeInterval(60), reloadingFiles: false)
+        XCTAssertEqual(events.first { $0.turnID == turn }?.state, .idle)
+        XCTAssertEqual(events.first { $0.turnID != turn }?.state, .active)
+        XCTAssertEqual(store.loadValidEvents().first { $0.turnID == turn }?.state, .idle)
+    }
+
     func testOpenCodeRecoversMissedCompletionFromMatchingDatabaseRow() throws {
         try store.prepareDirectory()
         let database = directoryURL.appendingPathComponent("opencode.db")
