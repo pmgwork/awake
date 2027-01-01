@@ -4,6 +4,27 @@ import XCTest
 
 final class MenuBarStatusIconTests: XCTestCase {
     @MainActor
+    func testRepeatedAppearanceNotificationsKeepImageUntilRenderingChanges() throws {
+        let button = NSButton()
+        var renderer = AwakeAppDelegate.StatusIconRenderer()
+        button.appearance = NSAppearance(named: .aqua)
+        renderer.update(button, state: .manual, cooling: false)
+        let light = try XCTUnwrap(button.image)
+        renderer.update(button, state: .manual, cooling: false)
+        XCTAssertTrue(button.image === light)
+
+        button.appearance = NSAppearance(named: .darkAqua)
+        renderer.update(button, state: .manual, cooling: false)
+        let dark = try XCTUnwrap(button.image)
+        XCTAssertFalse(dark === light)
+        renderer.update(button, state: .manual, cooling: true)
+        let cooling = try XCTUnwrap(button.image)
+        XCTAssertFalse(cooling === dark)
+        renderer.update(button, state: .automatic, cooling: true)
+        XCTAssertFalse(button.image === cooling)
+    }
+
+    @MainActor
     func testStatusIconUsesFixedSizeAndSemanticIndicators() throws {
         let aqua = try XCTUnwrap(NSAppearance(named: .aqua))
         let darkAqua = try XCTUnwrap(NSAppearance(named: .darkAqua))

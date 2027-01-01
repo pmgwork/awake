@@ -26,7 +26,26 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
     public let directoryURL: URL
     private let fileManager: FileManager
     private let cacheLock = NSLock()
+    // Atomic replacements can preserve both file length and modification date.
+    // Check the inode and status-change time as well during recovery scans.
+    private struct FileStamp: Equatable {
+        let inode: ino_t
+        let seconds: time_t
+        let nanoseconds: Int
+        let size: off_t
+
+        init?(_ url: URL) {
+            var info = stat()
+            guard stat(url.path, &info) == 0 else { return nil }
+            inode = info.st_ino
+            seconds = info.st_ctimespec.tv_sec
+            nanoseconds = info.st_ctimespec.tv_nsec
+            size = info.st_size
+        }
+    }
+
     private struct CachedEvent {
+        let stamp: FileStamp?
         let data: Data
         let event: AgentHookEvent
     }
@@ -37,6 +56,7 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
         var size: UInt64?
     }
     private var cachedEvents: [URL: CachedEvent] = [:]
+    private var openEvents: [URL: CachedEvent] = [:]
     private var cachedTranscriptChecks: [String: CachedTranscriptCheck] = [:]
 
     public init(directoryURL: URL? = nil, fileManager: FileManager = .default, openCodeDatabaseURL: URL? = nil,
@@ -112,15 +132,20 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
                   let files = try? fileManager.contentsOfDirectory(atPath: directoryURL.path) else { return [] }
             changed = files.compactMap(snapshotURL)
             let existingURLs = Set(changed)
-            cachedEvents = cachedEvents.filter { existingURLs.contains($0.key) }
+            for url in cachedEvents.keys where !existingURLs.contains(url) {
+                evict(url)
+            }
         } else {
             changed = changedFiles.compactMap(snapshotURL)
         }
         for url in changed {
-            guard let event = try? readCached(url),
+            // Notifications always win over metadata, even during a full scan.
+            let canReuse = openSessionsOnly && reloadingFiles
+                && (changedFiles.isEmpty || !changedFiles.contains(url.lastPathComponent))
+            guard let event = try? readCached(url, reuseUnchanged: canReuse),
                   event.schemaVersion == AgentHookEvent.currentSchemaVersion,
                   !event.sessionID.isEmpty else {
-                cachedEvents.removeValue(forKey: url)
+                evict(url)
                 // Removal notifications can race the next atomic replacement.
                 if cleaningInvalidFiles && reloadingFiles { try? fileManager.removeItem(at: url) }
                 continue
@@ -128,9 +153,8 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
         }
         var activeTranscriptPaths = Set<String>()
         var newestBySession: [String: AgentHookEvent] = [:]
-        for (url, snapshot) in cachedEvents {
+        for (url, snapshot) in openSessionsOnly ? openEvents : cachedEvents {
             let event = snapshot.event
-            if openSessionsOnly && (event.state == .idle || event.state == .stale) { continue }
             // Snapshots have hashed filenames. Check the provider as soon as
             // it is known, before any PID checks, cleanup or transcript I/O.
             guard enabledProviders.contains(event.provider) else { continue }
@@ -155,7 +179,7 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
                     if cleaningInvalidFiles {
                         _ = replaceIfUnchanged(url: url, event: event, with: finished)
                         // The bridge may already have published the next turn.
-                        if (try? readCached(url)) == nil { cachedEvents.removeValue(forKey: url) }
+                        if (try? readCached(url)) == nil { evict(url) }
                     }
                     if !openSessionsOnly { newestBySession[event.sessionKey] = finished }
                     continue
@@ -165,7 +189,7 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
                let pid = event.sourcePID,
                !Self.processIsSame(pid: pid, expectedStartTime: event.sourceProcessStartTime) {
                 if cleaningInvalidFiles, removeIfUnchanged(url: url, event: event) {
-                    cachedEvents.removeValue(forKey: url)
+                    evict(url)
                 }
                 continue
             }
@@ -175,7 +199,7 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
                event.sourcePID == nil || event.sourceProcessStartTime == nil,
                now.timeIntervalSince(event.occurredAt) > Self.orphanSessionTTL {
                 if cleaningInvalidFiles, removeIfUnchanged(url: url, event: event) {
-                    cachedEvents.removeValue(forKey: url)
+                    evict(url)
                 }
                 continue
             }
@@ -197,14 +221,31 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
         return directoryURL.appendingPathComponent(name, isDirectory: false)
     }
 
-    /// Compare the bytes, rather than timestamps: atomic replacements can have
-    /// equal sizes and timestamps. Unchanged snapshots never reparse JSON/dates.
-    private func readCached(_ url: URL) throws -> AgentHookEvent {
+    private func evict(_ url: URL) {
+        cachedEvents.removeValue(forKey: url)
+        openEvents.removeValue(forKey: url)
+    }
+
+    private func readCached(_ url: URL, reuseUnchanged: Bool = false) throws -> AgentHookEvent {
+        // Stat before reading so a concurrent replacement cannot tag old data
+        // with the new file's identity. Never skip a read for a live session.
+        let stamp = FileStamp(url)
+        let cached = cachedEvents[url]
+        if reuseUnchanged, let stamp, let cached, cached.stamp == stamp, openEvents[url] == nil {
+            return cached.event
+        }
         let data = try Data(contentsOf: url)
         guard data.count <= 64 * 1024 else { throw StoreError.invalidEvent }
-        if let cached = cachedEvents[url], cached.data == data { return cached.event }
-        let event = try decode(data)
-        cachedEvents[url] = CachedEvent(data: data, event: event)
+        let event: AgentHookEvent
+        if let cached, cached.data == data {
+            if cached.stamp == stamp { return cached.event }
+            event = cached.event
+        } else {
+            event = try decode(data)
+        }
+        let snapshot = CachedEvent(stamp: stamp, data: data, event: event)
+        cachedEvents[url] = snapshot
+        openEvents[url] = event.state == .idle || event.state == .stale ? nil : snapshot
         return event
     }
 
@@ -231,7 +272,7 @@ public nonisolated final class AgentSessionStore: @unchecked Sendable {
             guard removeIfUnchanged(url: url, event: event) else {
                 throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: url.path])
             }
-            cachedEvents.removeValue(forKey: url)
+            evict(url)
         }
     }
 

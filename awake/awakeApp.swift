@@ -35,6 +35,7 @@ final class AwakeAppDelegate: NSObject, NSApplicationDelegate {
     private var cancellables = Set<AnyCancellable>()
     private var popoverContentSizeObservation: NSKeyValueObservation?
     private var statusButtonAppearanceObservation: NSKeyValueObservation?
+    private var statusIconRenderer = StatusIconRenderer()
     private static let statusIconSize = NSSize(width: 21, height: 16.8)
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -148,7 +149,7 @@ final class AwakeAppDelegate: NSObject, NSApplicationDelegate {
         if let button = statusItem.button {
             statusButtonAppearanceObservation = button.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
                 DispatchQueue.main.async {
-                    self?.updateStatusItem()
+                    self?.updateStatusIcon()
                 }
             }
         }
@@ -187,13 +188,44 @@ final class AwakeAppDelegate: NSObject, NSApplicationDelegate {
     private func updateStatusItem() {
         guard let button = statusItem.button else { return }
 
-        button.image = Self.statusIcon(
-            keepAwakeState: keepAwakeIconState,
-            isCoolingActive: coordinator.isForcedCoolingActive,
-            appearance: button.effectiveAppearance
+        updateStatusIcon()
+        let toolTip = settingsToolTip
+        if button.toolTip != toolTip { button.toolTip = toolTip }
+        let value = accessibilityStatus
+        if button.accessibilityValue() as? String != value { button.setAccessibilityValue(value) }
+    }
+
+    private func updateStatusIcon() {
+        guard let button = statusItem.button else { return }
+        statusIconRenderer.update(
+            button,
+            state: keepAwakeIconState,
+            cooling: coordinator.isForcedCoolingActive
         )
-        button.toolTip = settingsToolTip
-        button.setAccessibilityValue(accessibilityStatus)
+    }
+
+    @MainActor
+    struct StatusIconRenderer {
+        private struct Key: Equatable {
+            let state: KeepAwakeIconState
+            let cooling: Bool
+            let appearance: NSAppearance.Name?
+        }
+
+        private var lastKey: Key?
+
+        mutating func update(_ button: NSButton, state: KeepAwakeIconState, cooling: Bool) {
+            // AppKit can notify effectiveAppearance again while replicating a
+            // status item. Reassigning an identical image restarts that cycle.
+            let appearance = button.effectiveAppearance
+            let key = Key(state: state, cooling: cooling,
+                          appearance: state == .manual || cooling ? appearance.name : nil)
+            guard key != lastKey, let image = AwakeAppDelegate.statusIcon(
+                keepAwakeState: state, isCoolingActive: cooling, appearance: appearance
+            ) else { return }
+            lastKey = key
+            button.image = image
+        }
     }
 
     enum KeepAwakeIconState {

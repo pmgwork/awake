@@ -494,6 +494,20 @@ final class AgentSessionStoreTests: XCTestCase {
         XCTAssertEqual(remaining.map(\.sessionID), ["second"])
     }
 
+    func testRecoveryScanFindsResumedSessionAfterMissedNotification() throws {
+        let start = Date()
+        let url = try store.save(AgentHookEvent(provider: .codex, sessionID: "resume", state: .idle,
+                                                reason: "Stop", occurredAt: start))
+        let modified = try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]
+        XCTAssertTrue(store.loadValidEvents(openSessionsOnly: true).isEmpty)
+        try store.save(AgentHookEvent(provider: .codex, sessionID: "resume", state: .active,
+                                      reason: "Go", occurredAt: start.addingTimeInterval(1)))
+        try FileManager.default.setAttributes([.modificationDate: XCTUnwrap(modified)], ofItemAtPath: url.path)
+        XCTAssertEqual(store.loadValidEvents(openSessionsOnly: true).map(\.sessionID), ["resume"])
+        try FileManager.default.removeItem(at: url)
+        XCTAssertTrue(store.loadValidEvents(openSessionsOnly: true).isEmpty)
+    }
+
     func testTranscriptlessCodexRequiresMatchingLoopExitOnSharedServer() throws {
         try store.prepareDirectory()
         let database = directoryURL.appendingPathComponent("logs.sqlite")

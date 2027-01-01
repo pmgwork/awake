@@ -71,7 +71,9 @@ nonisolated enum AMELoadSampler {
     }
 
     static func isMediaEncoder(executablePath: String) -> Bool {
-        let executable = URL(fileURLWithPath: executablePath)
+        // Avoid filesystem-backed URL construction for unrelated processes.
+        guard executablePath.contains("Adobe Media Encoder") else { return false }
+        let executable = URL(fileURLWithPath: executablePath, isDirectory: false)
         let app = executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         return executable.lastPathComponent.hasPrefix("Adobe Media Encoder")
             && executable.deletingLastPathComponent().lastPathComponent == "MacOS"
