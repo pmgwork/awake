@@ -1,6 +1,29 @@
 <?xml version='1.0' encoding='utf-8'?>
 <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Awake Beta Updates</title><link>https://github.com/pmgwork/awake</link><description>Awake beta update feed</description><item>
             <title>0.7.0</title>
+            <pubDate>Fri, 01 Jan 2027 16:46:41 +0900</pubDate>
+            <link>https://github.com/PMGWork/awake</link>
+            <sparkle:version>0.7.0b6</sparkle:version>
+            <sparkle:shortVersionString>0.7.0-beta.6</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="markdown">This is a beta release. To receive it in-app, enable **Settings → General → Receive Beta Updates**.
+
+## Fixes and Improvements Since Beta 5
+
+- Fixed a menu bar icon redraw loop that could keep CPU usage high and drain the battery even when the icon looked unchanged.
+- Reduced background work when monitoring agents. Awake now skips finished sessions during routine checks and avoids rereading unchanged files for those sessions during periodic scans.
+- Reduced the work needed to identify Adobe Media Encoder processes while monitoring renders.
+
+## Installation
+
+Awake requires macOS 26.0 or later and supports Apple silicon and Intel Macs. Download `Awake-0.7.0-beta.6.zip` or `Awake-0.7.0-beta.6.dmg` and move `Awake.app` to `/Applications`. If you already receive beta updates, use **Settings → General → Check Now**.
+
+[Full Changelog](https://github.com/PMGWork/awake/compare/v0.7.0-beta.5...v0.7.0-beta.6)
+</description>
+            <enclosure url="https://github.com/PMGWork/awake/releases/download/v0.7.0-beta.6/Awake-0.7.0-beta.6.zip" length="5187436" type="application/octet-stream" sparkle:edSignature="/Hxafi564iqbSm6mhWa5HjtnvwnIXlU8yddpiRrgEPWItBiFuDIthCSBDOWZRDfP2GFPGCdWUth++t9WH6KeBg==" />
+        </item>
+    <item>
+            <title>0.7.0</title>
             <pubDate>Thu, 31 Dec 2026 19:37:45 +0900</pubDate>
             <link>https://github.com/PMGWork/awake</link>
             <sparkle:version>0.7.0b5</sparkle:version>
